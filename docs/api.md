@@ -53,7 +53,7 @@ Most consumers only need these two functions.
 
 | Function | Purpose |
 |---|---|
-| `SerializeV1(w io.Writer, version [4]byte, sharedPalette bool, sprites []V1WriteSprite) error` | Writes a full `.sff` v1 file. |
+| `SerializeV1(w io.Writer, version [4]byte, sharedPalette bool, sprites []V1WriteSprite) error` | Writes a full `.sff` v1 file. A sprite without pixel data reads back its `LinkedIndex` target's pixels: when the reader rule would not follow the link as written, the pixels are written as a copy, keeping the sprite's palette. Out-of-range, self and cyclic links are an error. |
 | `SerializeV2(w io.Writer, version [4]byte, sprites []V2WriteSprite, palettes []V2WritePalette) error` | Writes a full `.sff` v2 file. |
 
 ## Editing a sprite table

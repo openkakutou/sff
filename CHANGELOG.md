@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-10
+
 ### Fixed
 - A v1 sheet written with a sprite that reuses another sprite's image now reads back that image, in this library and in Ikemen GO. A reuse the file format cannot express (of the first sprite, of a later sprite, or after a sprite with another image) is written as a copy of the image, with the sprite's colours unchanged, instead of reading back another image or failing to load. A reuse that never reaches an image (a loop) is refused. Removing a sprite keeps every other sprite's image as the written file showed it, and removing a sprite whose reuse is broken is allowed.
 
@@ -102,7 +104,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/openkakutou/sff/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/openkakutou/sff/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/openkakutou/sff/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/openkakutou/sff/compare/v0.9.0...v0.10.0
