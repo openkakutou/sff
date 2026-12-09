@@ -47,6 +47,12 @@ type V2Header struct {
 	PaletteCount int
 }
 
+// forcesPaletteAlpha reports whether palettes ignore their stored alpha:
+// Version[1] is verlo2, and 0 means SFF v2.0.0.0 (Ikemen GO ReadPalette).
+func (h V2Header) forcesPaletteAlpha() bool {
+	return h.Version[1] == 0
+}
+
 // V2SpriteEntry is one sprite's entry in a .sff v2 sprite index table: its
 // (group, image) key, its pixel dimensions, its axis (pivot) point, which
 // palette bank it uses, and where its pixel data lives in the file. Pixel

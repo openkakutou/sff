@@ -84,11 +84,7 @@ func renderV2(t *testing.T, sprites []V2WriteSprite, palettes []V2WritePalette) 
 		if err != nil {
 			t.Fatalf("palette of sprite %d: %v", i, err)
 		}
-		rule := AlphaForceTransparentAtIndexZero
-		if owner.Format == V2FormatRLE8 || owner.Format == V2FormatLZ5 {
-			rule = AlphaLiteral
-		}
-		out[[2]int{e.Group, e.Image}] = v2Rendered{ResolvePixels(img.Pixels, pal, rule), img.Width, img.Height}
+		out[[2]int{e.Group, e.Image}] = v2Rendered{ResolvePixels(img.Pixels, pal, AlphaLiteral), img.Width, img.Height}
 	}
 	return out
 }

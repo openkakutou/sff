@@ -10,7 +10,7 @@ flowchart TB
         V1P["v1.go — ParseV1 (header + sprite table)"]
         V2P["v2.go — ParseV2 (header + sprite/palette tables)"]
         PCXD["pcx.go — DecodePCX (v1 pixel decode)"]
-        V2D["v2_decoder.go — DecodeV2Sprite (raw/RLE8/LZ5/PNG pixel decode)"]
+        V2D["v2_decoder.go — DecodeV2Sprite (raw/RLE8/RLE5/LZ5/PNG pixel decode)"]
         PAL["palette.go — DecodeV1Palette / DecodeV2Palette / DecodeExternalPalette / ResolveV1Palette / ResolveV2Palette / ResolvePixels"]
         LOAD["load.go — Load, ResolveV1Pixels"]
         COMBO["resolve_sprite.go — ResolveSpritePixels"]
@@ -45,8 +45,8 @@ flowchart TB
 
 - **`v1.go` / `v2.go`** — parse a `.sff` file's binary header and sprite (and, for v2, palette) table into `V1SpriteTable`/`V2SpriteTable`. These are low-level, version-specific structs (file offsets, raw table fields) rather than the shared `Sprite`/`SpriteGroup` model, because the shared model can't represent everything a parser needs (offsets) or produces.
 - **`pcx.go`** — decodes the RLE-compressed PCX pixel format used by every v1 sprite (`DecodePCX`: 1-plane indexed, or 3-plane direct RGB with `BytesPerPixel` 3, see `.vibe/decisions/022-pcx-3-plane-sprites-decode-to-direct-rgb.md`), plus the real linking-rule resolution (`ResolveV1Pixels`, in `load.go`) needed when a sprite reuses a previous sprite's pixel data.
-- **`v2_decoder.go`** — decodes every v2 pixel format: raw, RLE8, LZ5 (dictionary-compressed), and PNG8/24/32 (via `image/png`).
-- **`palette.go`** — turns decoded palette bytes into a resolved `Palette`, and resolves indexed pixel data into final `color.RGBA` values (`ResolvePixels`), including forced-transparent-at-index-0 vs. literal-alpha handling depending on the source format. Also decodes standalone external `.act` palette files (`DecodeExternalPalette`) that can override a sprite's own on-disk palette.
+- **`v2_decoder.go`** — decodes every v2 pixel format: raw, RLE8, RLE5 (ported from Ikemen GO, no real fixture: decision `014`), LZ5 (dictionary-compressed), and PNG8/24/32 (via `image/png`). PNG24/PNG32 come back with straight alpha; a PNG24 sprite whose PNG is not opaque comes back as RGBA, as Ikemen GO keeps that alpha.
+- **`palette.go`** — turns decoded palette bytes into a resolved `Palette`, and resolves indexed pixel data into final `color.RGBA` values (`ResolvePixels`), forcing index 0 transparent for v1 PCX sprites and using the palette's own alpha for every v2 indexed format, with SFF v2.0.0.0 palettes given Ikemen GO's forced alpha (index 0 transparent, others opaque; `.vibe/decisions/024`). Also decodes standalone external `.act` palette files (`DecodeExternalPalette`) that can override a sprite's own on-disk palette.
 - **`palette_formats.go`** — editing/interchange palette formats beside `.act`: JASC `.pal` (`DecodeJASCPalette`/`EncodeJASCPalette`, color order chosen by the caller through `PaletteOrder`) and indexed PNG (`DecodePNGPalette` reads any indexed PNG's `PLTE`, bounded by the same area limit as sprites; `EncodePNGPalette` writes a 16×16 swatch). Every decoder applies the `.act` alpha rule (index 0 transparent) and pads short palettes with opaque black. Neither engine loads these formats in game; see `.vibe/decisions/020`.
 - **`load.go`** — `Load` assembles a full file (either version, auto-detected) directly into the shared `[]SpriteGroup` model — the version-agnostic entry point for a consumer that just wants "every sprite in this file."
 - **`resolve_sprite.go`** — `ResolveSpritePixels` is a one-call combinator: given a file and a `(group, image)` reference, it parses, decodes pixel data, resolves (or overrides) the palette, and returns final RGBA pixels in one call. This is the function the WASM boundary and most consumers are expected to use.

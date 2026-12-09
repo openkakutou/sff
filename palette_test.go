@@ -421,7 +421,7 @@ func TestResolveV2Palette_BankOwnsItsData_DecodesItsOwnColorData(t *testing.T) {
 	data := make([]byte, 100+len(colorData))
 	copy(data[100:], colorData)
 
-	table := &V2SpriteTable{Palettes: []V2PaletteEntry{
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Offset: 100, Length: len(colorData)},
 	}}
 
@@ -440,7 +440,7 @@ func TestResolveV2Palette_ZeroLengthBank_InheritsLinkedBanksColors(t *testing.T)
 	data := make([]byte, 100+len(colorData))
 	copy(data[100:], colorData)
 
-	table := &V2SpriteTable{Palettes: []V2PaletteEntry{
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Offset: 100, Length: len(colorData)},
 		{Group: 0, Number: 1, Length: 0, LinkedIndex: 0},
 	}}
@@ -460,7 +460,7 @@ func TestResolveV2Palette_ZeroLengthBankLinkedToIndexZero_ResolvesToFirstBank(t 
 	data := make([]byte, 100+len(colorData))
 	copy(data[100:], colorData)
 
-	table := &V2SpriteTable{Palettes: []V2PaletteEntry{
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Offset: 100, Length: len(colorData)}, // the first bank
 		{Group: 0, Number: 1, Length: 0, LinkedIndex: 0},
 		{Group: 0, Number: 2, Length: 0, LinkedIndex: 0}, // also links to the first bank
@@ -477,7 +477,7 @@ func TestResolveV2Palette_ZeroLengthBankLinkedToIndexZero_ResolvesToFirstBank(t 
 }
 
 func TestResolveV2Palette_IndexOutOfRange_ReturnsError(t *testing.T) {
-	table := &V2SpriteTable{Palettes: []V2PaletteEntry{
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Offset: 100, Length: 1024},
 	}}
 	data := make([]byte, 1200)
@@ -491,7 +491,7 @@ func TestResolveV2Palette_IndexOutOfRange_ReturnsError(t *testing.T) {
 }
 
 func TestResolveV2Palette_LinkChainCyclesBackOnItself_ReturnsError(t *testing.T) {
-	table := &V2SpriteTable{Palettes: []V2PaletteEntry{
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Length: 0, LinkedIndex: 1},
 		{Group: 0, Number: 1, Length: 0, LinkedIndex: 0},
 	}}
@@ -638,7 +638,7 @@ func TestResolveV2Palette_OverrideSupplied_ReturnsOverrideInsteadOfBanksOwnColor
 	data := make([]byte, 100+len(colorData))
 	copy(data[100:], colorData)
 
-	table := &V2SpriteTable{Palettes: []V2PaletteEntry{
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Offset: 100, Length: len(colorData)},
 	}}
 
@@ -1046,5 +1046,121 @@ func TestResolveV1Palette_SharedIndexedSpriteAfterThreePlaneOwner_InheritsOwners
 	}
 	if got != want {
 		t.Fatalf("inherited palette differs from owner's trailing 768 bytes: got[0]=%v want[0]=%v", got[0], want[0])
+	}
+}
+
+// v2VersionLiteralAlpha is an SFF v2.0.1.0 version (verlo3, verlo2, verlo1,
+// verhi): palettes keep the alpha stored in the file.
+var v2VersionLiteralAlpha = [4]byte{0, 1, 0, 2}
+
+// v2VersionForcedAlpha is SFF v2.0.0.0 (verlo2 == 0): palettes ignore the
+// stored alpha and force index 0 transparent, every other index opaque.
+var v2VersionForcedAlpha = [4]byte{0, 0, 0, 2}
+
+func TestResolveV2Palette_Version2000_ForcesIndexZeroTransparentAndOthersOpaque(t *testing.T) {
+	// On-disk alpha is the opposite of the forced rule: index 0 opaque,
+	// index 1 and 2 transparent / semi-transparent.
+	colorData := []byte{10, 20, 30, 255, 40, 50, 60, 0, 70, 80, 90, 128}
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionForcedAlpha}, Palettes: []V2PaletteEntry{
+		{Group: 0, Number: 0, Offset: 0, Length: len(colorData)},
+	}}
+
+	got, err := ResolveV2Palette(table, bytes.NewReader(colorData), 0, nil)
+	if err != nil {
+		t.Fatalf("ResolveV2Palette: unexpected error: %v", err)
+	}
+	want := []color.RGBA{{R: 10, G: 20, B: 30, A: 0}, {R: 40, G: 50, B: 60, A: 255}, {R: 70, G: 80, B: 90, A: 255}}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("index %d: got %v, want %v", i, got[i], w)
+		}
+	}
+}
+
+func TestResolveV2Palette_Version2000LinkedBank_AppliesTheSameRule(t *testing.T) {
+	colorData := []byte{10, 20, 30, 255, 40, 50, 60, 0}
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionForcedAlpha}, Palettes: []V2PaletteEntry{
+		{Group: 0, Number: 0, Offset: 0, Length: len(colorData)},
+		{Group: 0, Number: 1, Length: 0, LinkedIndex: 0},
+	}}
+
+	got, err := ResolveV2Palette(table, bytes.NewReader(colorData), 1, nil)
+	if err != nil {
+		t.Fatalf("ResolveV2Palette: unexpected error: %v", err)
+	}
+	if got[0].A != 0 || got[1].A != 255 {
+		t.Errorf("got alpha %d, %d at indices 0, 1; want 0, 255", got[0].A, got[1].A)
+	}
+}
+
+func TestResolveV2Palette_Version2010_KeepsStoredAlpha(t *testing.T) {
+	colorData := []byte{10, 20, 30, 255, 40, 50, 60, 0, 70, 80, 90, 128}
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionLiteralAlpha}, Palettes: []V2PaletteEntry{
+		{Group: 0, Number: 0, Offset: 0, Length: len(colorData)},
+	}}
+
+	got, err := ResolveV2Palette(table, bytes.NewReader(colorData), 0, nil)
+	if err != nil {
+		t.Fatalf("ResolveV2Palette: unexpected error: %v", err)
+	}
+	want := []color.RGBA{{R: 10, G: 20, B: 30, A: 255}, {R: 40, G: 50, B: 60, A: 0}, {R: 70, G: 80, B: 90, A: 128}}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("index %d: got %v, want %v", i, got[i], w)
+		}
+	}
+}
+
+func TestResolveV2Palette_RealVersion2000File_ForcesAlpha(t *testing.T) {
+	f := openTestdataFile(t, "v2-empty-palette-use-first.sff")
+	defer f.Close()
+	table, err := ParseV2(f)
+	if err != nil {
+		t.Fatalf("ParseV2: %v", err)
+	}
+	if table.Header.Version != v2VersionForcedAlpha {
+		t.Fatalf("fixture version %v, want %v", table.Header.Version, v2VersionForcedAlpha)
+	}
+
+	got, err := ResolveV2Palette(table, f, 0, nil)
+	if err != nil {
+		t.Fatalf("ResolveV2Palette: %v", err)
+	}
+	if got[0].A != 0 {
+		t.Errorf("index 0 alpha: got %d, want 0", got[0].A)
+	}
+	for i := 1; i < table.Palettes[0].ColorCount; i++ {
+		if got[i].A != 255 {
+			t.Fatalf("index %d alpha: got %d, want 255", i, got[i].A)
+		}
+	}
+}
+
+func TestResolveV2Palette_Version2000_EntriesBeyondColorCountAreOpaqueBlack(t *testing.T) {
+	colorData := []byte{10, 20, 30, 255, 40, 50, 60, 0}
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionForcedAlpha}, Palettes: []V2PaletteEntry{
+		{Group: 0, Number: 0, Offset: 0, Length: len(colorData)},
+	}}
+
+	got, err := ResolveV2Palette(table, bytes.NewReader(colorData), 0, nil)
+	if err != nil {
+		t.Fatalf("ResolveV2Palette: unexpected error: %v", err)
+	}
+	want := color.RGBA{A: 255}
+	for _, i := range []int{2, 255} {
+		if got[i] != want {
+			t.Errorf("index %d: got %v, want %v", i, got[i], want)
+		}
+	}
+}
+
+func TestResolveV2Palette_Version2000BankLengthNotMultipleOf4_ReturnsError(t *testing.T) {
+	colorData := []byte{10, 20, 30, 255, 40, 50}
+	table := &V2SpriteTable{Header: V2Header{Version: v2VersionForcedAlpha}, Palettes: []V2PaletteEntry{
+		{Group: 0, Number: 0, Offset: 0, Length: len(colorData)},
+	}}
+
+	if _, err := ResolveV2Palette(table, bytes.NewReader(colorData), 0, nil); err == nil {
+		t.Fatal("expected an error for a bank length that is not a multiple of 4, got nil")
 	}
 }

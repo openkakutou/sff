@@ -45,18 +45,19 @@ func (p *Palette) SetColor(index, r, g, b, a int) error {
 }
 
 // AlphaRule selects how ResolvePixels determines a resolved pixel's alpha
-// channel at palette index 0. The reference decoders this package tracks
-// apply one of two rules depending on the sprite's own encoding, not a
-// single universal rule.
+// channel at palette index 0. The reference decoder this package tracks
+// applies one rule per file version: PCX (v1) forces it, v2 indexed
+// sprites use the palette as resolved (see ResolveV2Palette).
 type AlphaRule int
 
 const (
 	// AlphaForceTransparentAtIndexZero forces palette index 0 to resolve to
 	// fully transparent ((0,0,0,0)), regardless of the palette's own stored
-	// value there. Used by PCX (v1) and PNG8 (v2) decoded pixel data.
+	// value there. Used by PCX (v1) decoded pixel data.
 	AlphaForceTransparentAtIndexZero AlphaRule = iota
 	// AlphaLiteral uses the palette's own stored alpha value unmodified,
-	// including at index 0. Used by RLE8/LZ5 (v2) decoded pixel data.
+	// including at index 0. Used by every indexed v2 format (raw, PNG8, RLE8,
+	// RLE5, LZ5).
 	AlphaLiteral
 )
 
@@ -260,7 +261,8 @@ func EncodeExternalPalette(p Palette) []byte {
 
 // DecodeV2Palette decodes a .sff v2 palette bank's raw color data — already
 // stored as RGBA on disk, 4 bytes/color, unlike v1's opaque-only RGB
-// triplets — into a Palette. data's length must be a multiple of 4 and
+// triplets — into a Palette, with the bytes exactly as stored (the SFF
+// v2.0.0.0 alpha rule is applied by ResolveV2Palette, not here). data's length must be a multiple of 4 and
 // declare at most 256 colors; any entries beyond the declared color count
 // are left at their zero value (fully transparent black).
 func DecodeV2Palette(data []byte) (Palette, error) {
@@ -304,7 +306,10 @@ func EncodeV2Palette(p Palette, colorCount int) ([]byte, error) {
 // to its final Palette: its own RGBA color data (read via r) when it
 // stores one (Length > 0), or the colors of the bank its LinkedIndex points
 // to otherwise — following the chain across further zero-length banks if
-// needed. A link chain that is out of range or cycles back on itself
+// needed. When the file is SFF v2.0.0.0 (table.Header.Version[1] == 0),
+// the stored alpha is ignored like Ikemen GO does: index 0 comes back
+// transparent and every other index opaque; other versions keep the stored
+// alpha. A link chain that is out of range or cycles back on itself
 // returns a descriptive error instead of looping or panicking, mirroring
 // v1 linked-sprite resolution (ResolveV1Pixels).
 //
@@ -340,8 +345,24 @@ func resolveV2Palette(table *V2SpriteTable, r io.ReaderAt, index int, seen map[i
 		if _, err := r.ReadAt(raw, e.Offset); err != nil {
 			return Palette{}, fmt.Errorf("sff: v2 palette: reading bank %d color data: %w", index, err)
 		}
-		return DecodeV2Palette(raw)
+		p, err := DecodeV2Palette(raw)
+		if err != nil {
+			return Palette{}, err
+		}
+		if table.Header.forcesPaletteAlpha() {
+			forceV2000Alpha(&p)
+		}
+		return p, nil
 	}
 
 	return resolveV2Palette(table, r, e.LinkedIndex, seen)
+}
+
+// forceV2000Alpha applies the SFF v2.0.0.0 palette rule: index 0 fully
+// transparent, every other index fully opaque, RGB untouched.
+func forceV2000Alpha(p *Palette) {
+	for i := range p {
+		p[i].A = 255
+	}
+	p[0].A = 0
 }

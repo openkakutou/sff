@@ -4,6 +4,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Sprite colours and transparency now match Ikemen GO: semi-transparent edges of PNG sprites are no longer darkened, a PNG24 sprite whose image carries transparency keeps it, an SFF v2.0.0.0 sheet shows palette index 0 transparent and every other colour opaque, and every indexed v2 format (raw, PNG8, RLE8, RLE5, LZ5) takes its transparency from the palette.
+
 ## [0.10.1] - 2026-11-22
 
 ### Fixed

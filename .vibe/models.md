@@ -24,7 +24,7 @@ Defined in: `sprite.go`
 Defined in: `palette.go`
 
 ## AlphaRule
-Enum selecting how index 0 is treated when resolving indexed pixel data to RGBA: `AlphaForceTransparentAtIndexZero` (PCX/PNG8-decoded sprites) or `AlphaLiteral` (RLE8/LZ5-decoded sprites).
+Enum selecting how index 0 is treated when resolving indexed pixel data to RGBA: `AlphaForceTransparentAtIndexZero` (v1 PCX sprites) or `AlphaLiteral` (every v2 indexed format: raw, PNG8, RLE8, RLE5, LZ5; decision 024).
 Defined in: `palette.go`
 
 ## PCXImage
@@ -32,7 +32,7 @@ Decoded v1 pixel buffer: pixel bytes + width/height + `BytesPerPixel` (1, or 0 =
 Defined in: `pcx.go`
 
 ## V2Image
-Decoded v2 pixel buffer: pixel bytes + width/height + bytes-per-pixel (1 for indexed formats, 3/4 for direct-color PNG24/32), produced by `DecodeV2Sprite`.
+Decoded v2 pixel buffer: pixel bytes + width/height + bytes-per-pixel (1 for indexed formats; 4 for PNG32 and for a PNG24 whose PNG carries alpha, 3 for an opaque PNG24; direct colour is straight, non-premultiplied alpha), produced by `DecodeV2Sprite`.
 Defined in: `v2_decoder.go`
 
 ## V1SpriteTable / V1Header / V1SpriteEntry

@@ -118,7 +118,7 @@ func TestResolveSpritePixels_V2DirectColorMatchesReferencePNG(t *testing.T) {
 		png  string
 	}{
 		{"PNG24", "v2-png24.sff", "v2-sprite-004.png"},
-		{"PNG32", "v2-png32.sff", "v2-sprite-005.png"}, // alpha-premultiplied, per decodeV2PNG's V2FormatPNG32 case
+		{"PNG32", "v2-png32.sff", "v2-sprite-005.png"}, // straight alpha, compared by assertPixelsMatch
 	}
 
 	for _, c := range cases {
@@ -381,5 +381,113 @@ func TestResolveSpritePixels_ZeroLengthSpriteLinkedToThreePlaneOwner_ReturnsOwne
 	}
 	if s := groups[0].Sprites[1]; s.Image != 21 || s.Width != 2 || s.Height != 2 {
 		t.Errorf("linked sprite: image %d %dx%d, want image 21 2x2", s.Image, s.Width, s.Height)
+	}
+}
+
+// v2HeaderVerlo2Offset is where the second version byte (verlo2) sits in the
+// v2 header: the version bytes start at offset 12, after the signature.
+const v2HeaderVerlo2Offset = 13
+
+// buildIndexedV2File builds a one-sprite, one-palette .sff v2 file whose
+// sprite is the 4x1 indices {0,1,2,3} encoded in format, over a palette
+// whose stored alpha is 255, 0, 128, 255. verlo2 is the version byte that
+// decides the palette alpha rule (0 = v2.0.0.0, 1 = v2.0.1.0).
+func buildIndexedV2File(t *testing.T, verlo2 byte, format int) []byte {
+	t.Helper()
+	palette := []byte{10, 20, 30, 255, 40, 50, 60, 0, 70, 80, 90, 128, 1, 2, 3, 255}
+	pixels := mustEncodeV2Sprite(t, format, &V2Image{Width: 4, Height: 1, BytesPerPixel: 1, Pixels: []byte{0, 1, 2, 3}})
+	dataStart := uint32(v2HeaderSize + v2PaletteEntrySize + v2SpriteEntrySize)
+	data := buildV2File(t, 2, 1, 1, 0, 0,
+		[]v2PaletteSpec{{colorCount: 4, ofs: dataStart, length: uint32(len(palette))}},
+		[]v2SpriteSpec{{width: 4, height: 1, format: byte(format), colorDepth: 8, ofs: dataStart + uint32(len(palette)), length: uint32(len(pixels))}},
+	)
+	data[v2HeaderVerlo2Offset] = verlo2
+	data = append(data, palette...)
+	return append(data, pixels...)
+}
+
+func TestResolveSpritePixels_V2IndexedFormats_UsePaletteAlphaLiterally(t *testing.T) {
+	formats := map[string]int{"raw": V2FormatRaw, "PNG8": V2FormatPNG8, "RLE8": V2FormatRLE8, "RLE5": V2FormatRLE5, "LZ5": V2FormatLZ5}
+	for name, format := range formats {
+		t.Run(name, func(t *testing.T) {
+			data := buildIndexedV2File(t, 1, format)
+
+			got, _, _, err := ResolveSpritePixels(bytes.NewReader(data), 0, 0, nil)
+			if err != nil {
+				t.Fatalf("ResolveSpritePixels: %v", err)
+			}
+			want := []color.RGBA{{R: 10, G: 20, B: 30, A: 255}, {R: 40, G: 50, B: 60, A: 0}, {R: 70, G: 80, B: 90, A: 128}, {R: 1, G: 2, B: 3, A: 255}}
+			for i, w := range want {
+				if got[i] != w {
+					t.Errorf("pixel %d: got %v, want %v", i, got[i], w)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveSpritePixels_V2Version2000IndexedFormats_ForceIndexZeroTransparent(t *testing.T) {
+	formats := map[string]int{"raw": V2FormatRaw, "PNG8": V2FormatPNG8, "RLE8": V2FormatRLE8, "RLE5": V2FormatRLE5, "LZ5": V2FormatLZ5}
+	for name, format := range formats {
+		t.Run(name, func(t *testing.T) {
+			data := buildIndexedV2File(t, 0, format)
+
+			got, _, _, err := ResolveSpritePixels(bytes.NewReader(data), 0, 0, nil)
+			if err != nil {
+				t.Fatalf("ResolveSpritePixels: %v", err)
+			}
+			want := []color.RGBA{{R: 10, G: 20, B: 30, A: 0}, {R: 40, G: 50, B: 60, A: 255}, {R: 70, G: 80, B: 90, A: 255}, {R: 1, G: 2, B: 3, A: 255}}
+			for i, w := range want {
+				if got[i] != w {
+					t.Errorf("pixel %d: got %v, want %v", i, got[i], w)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveSpritePixels_V2PNG32Fixture_KeepsStraightAlphaOfSemiTransparentPixels(t *testing.T) {
+	f := openTestdataFile(t, "v2-png32.sff")
+	defer f.Close()
+	table, err := ParseV2(f)
+	if err != nil {
+		t.Fatalf("ParseV2: %v", err)
+	}
+	target := table.Sprites[len(table.Sprites)-1]
+
+	got, _, _, err := ResolveSpritePixels(f, target.Group, target.Image, nil)
+	if err != nil {
+		t.Fatalf("ResolveSpritePixels: %v", err)
+	}
+	semiTransparent := 0
+	for _, c := range got {
+		if c.A > 0 && c.A < 255 {
+			semiTransparent++
+		}
+	}
+	if semiTransparent == 0 {
+		t.Fatal("fixture has no semi-transparent pixel to check")
+	}
+	want := decodeExpectedPNG(t, "v2-sprite-005.png")
+	assertPixelsMatch(t, got, target.Width, target.Height, want)
+}
+
+func TestResolveSpritePixels_V2PNG24WithAlpha_KeepsStraightAlpha(t *testing.T) {
+	pixels := buildPNG32(t, 3, 1, pngWithAlphaRGBA)
+	dataStart := uint32(v2HeaderSize + v2SpriteEntrySize)
+	data := buildV2File(t, 2, 1, 0, 0, 0, nil,
+		[]v2SpriteSpec{{width: 3, height: 1, format: V2FormatPNG24, colorDepth: 24, ofs: dataStart, length: uint32(len(pixels))}},
+	)
+	data = append(data, pixels...)
+
+	got, _, _, err := ResolveSpritePixels(bytes.NewReader(data), 0, 0, nil)
+	if err != nil {
+		t.Fatalf("ResolveSpritePixels: %v", err)
+	}
+	want := []color.RGBA{{R: 0, G: 255, B: 0, A: 255}, {R: 200, G: 100, B: 50, A: 128}, {R: 10, G: 20, B: 30, A: 0}}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("pixel %d: got %v, want %v", i, got[i], w)
+		}
 	}
 }

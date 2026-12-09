@@ -172,14 +172,9 @@ func resolveSpritePixelsV2(r io.ReaderAt, group, image int, override *Palette) (
 		return nil, 0, 0, fmt.Errorf("sff: resolving sprite palette: %w", err)
 	}
 
-	// RLE8/LZ5-decoded sprites use literal alpha; every other indexed
-	// format (raw, PNG8) forces index 0 fully transparent — same rule v1's
-	// PCX-decoded sprites use. See ResolvePixels's own AlphaRule doc.
-	rule := AlphaForceTransparentAtIndexZero
-	if e.Format == V2FormatRLE8 || e.Format == V2FormatLZ5 {
-		rule = AlphaLiteral
-	}
-	return ResolvePixels(img.Pixels, pal, rule), img.Width, img.Height, nil
+	// Every indexed v2 format draws through the palette's own alpha, as
+	// Ikemen GO does; the SFF v2.0.0.0 alpha rule is already in pal.
+	return ResolvePixels(img.Pixels, pal, AlphaLiteral), img.Width, img.Height, nil
 }
 
 // threePlanePixelsToRGBA converts a decoded 3-plane PCXImage into

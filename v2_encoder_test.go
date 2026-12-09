@@ -55,12 +55,9 @@ func TestEncodeV2Sprite_PNG24Format_RoundTripsThroughDecodeV2Sprite(t *testing.T
 }
 
 func TestEncodeV2Sprite_PNG32Format_RoundTripsThroughDecodeV2SpriteWithAlpha(t *testing.T) {
-	// 2x1: opaque green, half-transparent white — exercises non-255 alpha.
-	// Pixels are alpha-premultiplied (see EncodeV2Sprite/decodeV2PNG's
-	// V2FormatPNG32 doc comments): straight-alpha white (255,255,255) at
-	// alpha 128 premultiplies to (128,128,128,128), not (255,255,255,128)
-	// — a premultiplied color's R/G/B can never exceed its own A.
-	img := &V2Image{Width: 2, Height: 1, BytesPerPixel: 4, Pixels: []byte{0, 255, 0, 255, 128, 128, 128, 128}}
+	// 3x1 straight-alpha pixels: opaque green, semi-transparent orange,
+	// fully transparent magenta (RGB must survive alpha 0).
+	img := &V2Image{Width: 3, Height: 1, BytesPerPixel: 4, Pixels: []byte{0, 255, 0, 255, 200, 100, 50, 128, 255, 0, 255, 0}}
 
 	data, err := EncodeV2Sprite(V2FormatPNG32, img)
 	if err != nil {
@@ -71,13 +68,8 @@ func TestEncodeV2Sprite_PNG32Format_RoundTripsThroughDecodeV2SpriteWithAlpha(t *
 	if err != nil {
 		t.Fatalf("DecodeV2Sprite on encoded PNG32 data: %v", err)
 	}
-	// Approximate, not byte-exact: un-premultiplying then re-premultiplying
-	// an 8-bit premultiplied value is inherently lossy (each step
-	// truncates), the same "semantic round trip, not byte-exact" nature
-	// this package's other binary write paths already document (see
-	// .vibe/decisions/005-sff-v1-serialize-is-semantic-not-byte-exact-round-trip.md).
-	if !bytesApproxEqual(got.Pixels, img.Pixels, 1) {
-		t.Errorf("expected pixels %v (±1), got %v", img.Pixels, got.Pixels)
+	if !bytesEqual(got.Pixels, img.Pixels) {
+		t.Errorf("expected pixels %v, got %v", img.Pixels, got.Pixels)
 	}
 }
 
@@ -436,18 +428,26 @@ func TestEncodeV2Sprite_RLE5Format_ReturnsErrorOnPixelValueOutOfRange(t *testing
 	}
 }
 
-// bytesApproxEqual reports whether a and b are the same length and every
-// byte pair differs by at most tolerance — used for PNG32's premultiplied-
-// alpha round trip, which is not byte-exact (see the test using this).
-func bytesApproxEqual(a, b []byte, tolerance int) bool {
-	if len(a) != len(b) {
-		return false
+func TestEncodeV2Sprite_PNG24WithAlpha_RoundTripsExactBytes(t *testing.T) {
+	img := &V2Image{Width: 3, Height: 1, BytesPerPixel: 4, Pixels: pngWithAlphaRGBA}
+
+	data, err := EncodeV2Sprite(V2FormatPNG24, img)
+	if err != nil {
+		t.Fatalf("EncodeV2Sprite returned error: %v", err)
 	}
-	for i := range a {
-		d := int(a[i]) - int(b[i])
-		if d < -tolerance || d > tolerance {
-			return false
-		}
+	got, err := DecodeV2Sprite(V2FormatPNG24, 3, 1, 24, data)
+	if err != nil {
+		t.Fatalf("DecodeV2Sprite: %v", err)
 	}
-	return true
+	if got.BytesPerPixel != 4 || !bytesEqual(got.Pixels, pngWithAlphaRGBA) {
+		t.Errorf("got BytesPerPixel %d pixels %v, want 4 and %v", got.BytesPerPixel, got.Pixels, pngWithAlphaRGBA)
+	}
+}
+
+func TestEncodeV2Sprite_PNG24WithTwoBytesPerPixel_ReturnsError(t *testing.T) {
+	img := &V2Image{Width: 1, Height: 1, BytesPerPixel: 2, Pixels: []byte{1, 2}}
+
+	if _, err := EncodeV2Sprite(V2FormatPNG24, img); err == nil {
+		t.Fatal("expected an error for BytesPerPixel 2, got nil")
+	}
 }

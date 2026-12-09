@@ -134,33 +134,21 @@ func TestDecodeV2Sprite_DecodesPNG24ColorData(t *testing.T) {
 }
 
 func TestDecodeV2Sprite_DecodesPNG32ColorDataWithAlpha(t *testing.T) {
-	// 2x1 image: pixel 0 opaque green (alpha premultiplication is a no-op
-	// at full alpha), pixel 1 half-transparent white (RGB scaled down by
-	// alpha) — confirmed against a real, unmodified .sff v2 file that
-	// V2FormatPNG32 pixel data is alpha-premultiplied, like V2FormatPNG24.
-	// buildPNG32 still encodes its input as a straight-alpha source PNG (a
-	// PNG file itself always stores straight alpha, per the PNG format
-	// spec), so the expected premultiplied output is derived here via the
-	// same color.RGBAModel conversion DecodeV2Sprite itself uses, rather
-	// than hand-computed bytes that could hide a rounding mistake.
-	rgba := []byte{0, 255, 0, 255, 255, 255, 255, 128}
-	data := buildPNG32(t, 2, 1, rgba)
+	// 3x1: opaque green, half-transparent orange, fully transparent
+	// magenta. PNG32 pixels come back as straight alpha: RGB as stored,
+	// even where alpha is 0 (Ikemen GO keeps the stored RGB at decode).
+	rgba := []byte{0, 255, 0, 255, 200, 100, 50, 128, 255, 0, 255, 0}
+	data := buildPNG32(t, 3, 1, rgba)
 
-	img, err := DecodeV2Sprite(V2FormatPNG32, 2, 1, 32, data)
+	img, err := DecodeV2Sprite(V2FormatPNG32, 3, 1, 32, data)
 	if err != nil {
 		t.Fatalf("DecodeV2Sprite returned error: %v", err)
 	}
 	if img.BytesPerPixel != 4 {
 		t.Fatalf("got BytesPerPixel=%d, want 4", img.BytesPerPixel)
 	}
-	want := make([]byte, len(rgba))
-	for i := 0; i < len(rgba)/4; i++ {
-		src := color.NRGBA{R: rgba[i*4], G: rgba[i*4+1], B: rgba[i*4+2], A: rgba[i*4+3]}
-		c := color.RGBAModel.Convert(src).(color.RGBA)
-		want[i*4], want[i*4+1], want[i*4+2], want[i*4+3] = c.R, c.G, c.B, c.A
-	}
-	if !bytesEqual(img.Pixels, want) {
-		t.Fatalf("got Pixels=%v, want %v (premultiplied)", img.Pixels, want)
+	if !bytesEqual(img.Pixels, rgba) {
+		t.Fatalf("got Pixels=%v, want %v (straight alpha)", img.Pixels, rgba)
 	}
 }
 
@@ -706,4 +694,35 @@ func v2FixtureSpriteData(f *testing.F) []fuzzSpriteSeed {
 		}
 	}
 	return out
+}
+
+// pngWithAlphaRGBA is a 3x1 straight-alpha pixel row: opaque green,
+// semi-transparent orange, fully transparent RGB 10,20,30.
+var pngWithAlphaRGBA = []byte{0, 255, 0, 255, 200, 100, 50, 128, 10, 20, 30, 0}
+
+func TestDecodeV2Sprite_PNG24WithAlpha_KeepsStraightRGBA(t *testing.T) {
+	data := buildPNG32(t, 3, 1, pngWithAlphaRGBA)
+
+	img, err := DecodeV2Sprite(V2FormatPNG24, 3, 1, 24, data)
+	if err != nil {
+		t.Fatalf("DecodeV2Sprite: %v", err)
+	}
+	if img.BytesPerPixel != 4 {
+		t.Fatalf("BytesPerPixel: got %d, want 4", img.BytesPerPixel)
+	}
+	if !bytesEqual(img.Pixels, pngWithAlphaRGBA) {
+		t.Errorf("pixels: got %v, want %v", img.Pixels, pngWithAlphaRGBA)
+	}
+}
+
+func TestDecodeV2Sprite_OpaquePNG24_StaysRGB(t *testing.T) {
+	data := buildPNG32(t, 2, 1, []byte{1, 2, 3, 255, 4, 5, 6, 255})
+
+	img, err := DecodeV2Sprite(V2FormatPNG24, 2, 1, 24, data)
+	if err != nil {
+		t.Fatalf("DecodeV2Sprite: %v", err)
+	}
+	if img.BytesPerPixel != 3 || !bytesEqual(img.Pixels, []byte{1, 2, 3, 4, 5, 6}) {
+		t.Errorf("got BytesPerPixel %d pixels %v, want 3 and [1 2 3 4 5 6]", img.BytesPerPixel, img.Pixels)
+	}
 }

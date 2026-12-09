@@ -131,7 +131,9 @@ func decodeExpectedPNG(t *testing.T, name string) image.Image {
 // assertPixelsMatch compares a resolved RGBA pixel buffer (row-major,
 // width*height entries) against an expected reference image, dimension by
 // dimension and then pixel by pixel, reporting the first handful of
-// mismatches rather than every one.
+// mismatches rather than every one. Both sides are compared in straight
+// (non-premultiplied) alpha: image.Image.At().RGBA() premultiplies, which
+// would hide a premultiplied decode of the reference PNG's straight pixels.
 func assertPixelsMatch(t *testing.T, got []color.RGBA, width, height int, want image.Image) {
 	t.Helper()
 	wb := want.Bounds()
@@ -142,8 +144,8 @@ func assertPixelsMatch(t *testing.T, got []color.RGBA, width, height int, want i
 	mismatches := 0
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
-			wr, wg, wbl, wa := want.At(wb.Min.X+x, wb.Min.Y+y).RGBA()
-			wc := color.RGBA{R: uint8(wr >> 8), G: uint8(wg >> 8), B: uint8(wbl >> 8), A: uint8(wa >> 8)}
+			nc := color.NRGBAModel.Convert(want.At(wb.Min.X+x, wb.Min.Y+y)).(color.NRGBA)
+			wc := color.RGBA{R: nc.R, G: nc.G, B: nc.B, A: nc.A}
 			gc := got[y*width+x]
 			if gc != wc {
 				mismatches++

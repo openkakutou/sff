@@ -290,23 +290,28 @@ func encodeV2PNG8(img *V2Image) ([]byte, error) {
 	return withV2LengthPrefix(uint32(want), buf.Bytes()), nil
 }
 
-// encodeV2PNG24 encodes an RGB pixel buffer as a PNG, the inverse of
-// decodeV2PNG's V2FormatPNG24 branch. Alpha is always written fully opaque
-// so RGB values survive premultiplication unchanged.
+// encodeV2PNG24 encodes an RGB (BytesPerPixel 3, written fully opaque) or
+// straight-alpha RGBA (BytesPerPixel 4, written as is) pixel buffer as a PNG,
+// the inverse of decodeV2PNG's V2FormatPNG24 branch.
 func encodeV2PNG24(img *V2Image) ([]byte, error) {
-	if img.BytesPerPixel != 3 {
-		return nil, fmt.Errorf("sff: v2 sprite: PNG24 format requires BytesPerPixel 3 (RGB), got %d", img.BytesPerPixel)
+	if img.BytesPerPixel != 3 && img.BytesPerPixel != 4 {
+		return nil, fmt.Errorf("sff: v2 sprite: PNG24 format requires BytesPerPixel 3 (RGB) or 4 (RGBA), got %d", img.BytesPerPixel)
 	}
-	want := img.Width * img.Height * 3
+	bpp := img.BytesPerPixel
+	want := img.Width * img.Height * bpp
 	if len(img.Pixels) != want {
 		return nil, fmt.Errorf("sff: v2 sprite: pixel buffer length %d does not match declared %dx%d size (%d bytes)", len(img.Pixels), img.Width, img.Height, want)
 	}
 
-	dst := image.NewRGBA(image.Rect(0, 0, img.Width, img.Height))
+	dst := image.NewNRGBA(image.Rect(0, 0, img.Width, img.Height))
 	for y := 0; y < img.Height; y++ {
 		for x := 0; x < img.Width; x++ {
-			i := (y*img.Width + x) * 3
-			dst.SetRGBA(x, y, color.RGBA{R: img.Pixels[i], G: img.Pixels[i+1], B: img.Pixels[i+2], A: 255})
+			i := (y*img.Width + x) * bpp
+			alpha := byte(255)
+			if bpp == 4 {
+				alpha = img.Pixels[i+3]
+			}
+			dst.SetNRGBA(x, y, color.NRGBA{R: img.Pixels[i], G: img.Pixels[i+1], B: img.Pixels[i+2], A: alpha})
 		}
 	}
 
@@ -317,12 +322,10 @@ func encodeV2PNG24(img *V2Image) ([]byte, error) {
 	return withV2LengthPrefix(uint32(img.Width*img.Height), buf.Bytes()), nil
 }
 
-// encodeV2PNG32 encodes an alpha-premultiplied RGBA pixel buffer (matching
+// encodeV2PNG32 encodes a straight-alpha RGBA pixel buffer (matching
 // decodeV2PNG's V2FormatPNG32 output shape) as a PNG, the inverse of
-// decodeV2PNG's V2FormatPNG32 branch. A PNG file itself always stores
-// straight alpha (per the PNG format spec), so each pixel is un-
-// premultiplied via color.NRGBAModel before writing — the exact inverse of
-// decode's own color.RGBAModel.Convert premultiplication step.
+// decodeV2PNG's V2FormatPNG32 branch. A PNG file stores straight alpha, so
+// every pixel is written as is, RGB included where alpha is 0.
 func encodeV2PNG32(img *V2Image) ([]byte, error) {
 	if img.BytesPerPixel != 4 {
 		return nil, fmt.Errorf("sff: v2 sprite: PNG32 format requires BytesPerPixel 4 (RGBA), got %d", img.BytesPerPixel)
@@ -336,9 +339,7 @@ func encodeV2PNG32(img *V2Image) ([]byte, error) {
 	for y := 0; y < img.Height; y++ {
 		for x := 0; x < img.Width; x++ {
 			i := (y*img.Width + x) * 4
-			premultiplied := color.RGBA{R: img.Pixels[i], G: img.Pixels[i+1], B: img.Pixels[i+2], A: img.Pixels[i+3]}
-			straight := color.NRGBAModel.Convert(premultiplied).(color.NRGBA)
-			dst.SetNRGBA(x, y, straight)
+			dst.SetNRGBA(x, y, color.NRGBA{R: img.Pixels[i], G: img.Pixels[i+1], B: img.Pixels[i+2], A: img.Pixels[i+3]})
 		}
 	}
 

@@ -15,8 +15,10 @@ import (
 // BytesPerPixel is 1 and each byte in Pixels is a palette index — no
 // RGB/palette resolution performed, mirroring PCXImage. For direct-color
 // pixel data (V2FormatPNG24, V2FormatPNG32), BytesPerPixel is 3 (RGB) or 4
-// (RGBA, straight alpha) and each pixel's actual color channels are stored
-// directly, since no palette is involved for those formats.
+// (RGBA, straight alpha); V2FormatPNG32 is always 4, V2FormatPNG24 is 3 for
+// an opaque PNG and 4 when the PNG carries alpha, as Ikemen GO keeps it.
+// Each pixel's color channels are stored directly, since no palette is
+// involved for those formats.
 type V2Image struct {
 	// Width is the image width in pixels.
 	Width int
@@ -471,10 +473,15 @@ func decodeV2PNG(format, width, height int, data []byte) (*V2Image, error) {
 		return &V2Image{Width: width, Height: height, BytesPerPixel: 1, Pixels: pixels}, nil
 
 	case V2FormatPNG24:
+		// Ikemen GO decodes formats 11 and 12 alike and keeps the PNG's
+		// alpha, so only an opaque PNG is narrowed to RGB.
+		if !isOpaqueImage(img) {
+			return &V2Image{Width: width, Height: height, BytesPerPixel: 4, Pixels: straightRGBA(img, width, height)}, nil
+		}
 		pixels := make([]byte, width*height*3)
 		for y := 0; y < height; y++ {
 			for x := 0; x < width; x++ {
-				c := color.RGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.RGBA)
+				c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
 				i := (y*width + x) * 3
 				pixels[i] = c.R
 				pixels[i+1] = c.G
@@ -484,29 +491,45 @@ func decodeV2PNG(format, width, height int, data []byte) (*V2Image, error) {
 		return &V2Image{Width: width, Height: height, BytesPerPixel: 3, Pixels: pixels}, nil
 
 	case V2FormatPNG32:
-		// Alpha-premultiplied, like V2FormatPNG24's color.RGBAModel
-		// conversion just above — confirmed against a real, unmodified
-		// .sff v2 file: a non-premultiplied (color.NRGBAModel) conversion
-		// preserves each pixel's original RGB even where alpha is low or
-		// zero, but the real file's own semi-transparent pixels decode
-		// correctly only once RGB is scaled down by alpha the same way
-		// color.RGBAModel already does for every other color.Color value
-		// in this package.
-		pixels := make([]byte, width*height*4)
-		for y := 0; y < height; y++ {
-			for x := 0; x < width; x++ {
-				c := color.RGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.RGBA)
-				i := (y*width + x) * 4
-				pixels[i] = c.R
-				pixels[i+1] = c.G
-				pixels[i+2] = c.B
-				pixels[i+3] = c.A
-			}
-		}
-		return &V2Image{Width: width, Height: height, BytesPerPixel: 4, Pixels: pixels}, nil
+		return &V2Image{Width: width, Height: height, BytesPerPixel: 4, Pixels: straightRGBA(img, width, height)}, nil
 
 	default:
 		// Unreachable: DecodeV2Sprite only routes V2FormatPNG8/24/32 here.
 		return nil, fmt.Errorf("sff: v2 sprite: unsupported PNG pixel format %d", format)
 	}
+}
+
+// straightRGBA returns img's pixels as straight (non-premultiplied) RGBA,
+// RGB as stored even where alpha is 0: this is what Ikemen GO keeps at
+// decode time.
+func straightRGBA(img image.Image, width, height int) []byte {
+	bounds := img.Bounds()
+	pixels := make([]byte, width*height*4)
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+			i := (y*width + x) * 4
+			pixels[i] = c.R
+			pixels[i+1] = c.G
+			pixels[i+2] = c.B
+			pixels[i+3] = c.A
+		}
+	}
+	return pixels
+}
+
+// isOpaqueImage reports whether every pixel of img is fully opaque.
+func isOpaqueImage(img image.Image) bool {
+	if o, ok := img.(interface{ Opaque() bool }); ok {
+		return o.Opaque()
+	}
+	bounds := img.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a != 0xffff {
+				return false
+			}
+		}
+	}
+	return true
 }
