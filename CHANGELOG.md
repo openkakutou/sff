@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-09
+
 ### Fixed
 - Sprite colours and transparency now match Ikemen GO: semi-transparent edges of PNG sprites are no longer darkened, a PNG24 sprite whose image carries transparency keeps it, an SFF v2.0.0.0 sheet shows palette index 0 transparent and every other colour opaque, and every indexed v2 format (raw, PNG8, RLE8, RLE5, LZ5) takes its transparency from the palette.
 
@@ -97,7 +99,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/openkakutou/sff/compare/v0.10.1...v0.10.2
+[0.10.1]: https://github.com/openkakutou/sff/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/openkakutou/sff/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/openkakutou/sff/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/openkakutou/sff/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/openkakutou/sff/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/openkakutou/sff/compare/v0.6.0...v0.7.0
