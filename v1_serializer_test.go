@@ -3,6 +3,8 @@ package sff
 import (
 	"bytes"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -187,8 +189,8 @@ func TestSerializeV1_LinkedIndexOutOfBounds_ReturnsError(t *testing.T) {
 	var buf bytes.Buffer
 	err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites)
 
-	if err == nil {
-		t.Fatalf("expected an error for an out-of-bounds LinkedIndex, got nil")
+	if err == nil || !strings.Contains(err.Error(), "out-of-range index 7") {
+		t.Fatalf("err = %v, want one containing \"out-of-range index 7\"", err)
 	}
 }
 
@@ -200,8 +202,8 @@ func TestSerializeV1_SelfReferencingLinkedIndex_ReturnsError(t *testing.T) {
 	var buf bytes.Buffer
 	err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites)
 
-	if err == nil {
-		t.Fatalf("expected an error for a self-referencing LinkedIndex, got nil")
+	if err == nil || !strings.Contains(err.Error(), "links to itself") {
+		t.Fatalf("err = %v, want one containing \"links to itself\"", err)
 	}
 }
 
@@ -222,5 +224,180 @@ func TestSerializeV1_WriterError_IsPropagated(t *testing.T) {
 
 	if err == nil {
 		t.Fatalf("expected the writer's error to be propagated, got nil")
+	}
+}
+
+// readBackV1Pixels serializes sprites and returns, for sprite i, the pixels
+// ResolveV1Pixels reads back.
+func readBackV1Pixels(t *testing.T, sprites []V1WriteSprite, i int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites); err != nil {
+		t.Fatalf("SerializeV1: %v", err)
+	}
+	table, err := ParseV1(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("ParseV1: %v", err)
+	}
+	img, err := ResolveV1Pixels(table, bytes.NewReader(buf.Bytes()), i)
+	if err != nil {
+		t.Fatalf("ResolveV1Pixels(%d): %v", i, err)
+	}
+	return img.Pixels
+}
+
+func TestSerializeV1_EmptyNonSharedSpriteLinkedToIndexZero_ReadsBackSpriteZeroPixels(t *testing.T) {
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{7, 8}}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, Palette: v1TestPalette(), LinkedIndex: 0},
+	}
+	if got := readBackV1Pixels(t, sprites, 1); !bytes.Equal(got, []byte{7, 8}) {
+		t.Errorf("pixels = %v, want [7 8]", got)
+	}
+}
+
+func TestSerializeV1_EmptySpriteWithForwardLink_ReadsBackTargetPixels(t *testing.T) {
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, Palette: v1TestPalette(), LinkedIndex: 2},
+		{Group: 0, Image: 2, PixelData: mustEncodePCX(t, &PCXImage{Width: 3, Height: 1, Pixels: []byte{4, 5, 6}}), Palette: v1TestPalette()},
+	}
+	if got := readBackV1Pixels(t, sprites, 1); !bytes.Equal(got, []byte{4, 5, 6}) {
+		t.Errorf("pixels = %v, want [4 5 6]", got)
+	}
+}
+
+func TestSerializeV1_EmptySharedSpriteAfterOtherPixels_ReadsBackLinkTargetPixels(t *testing.T) {
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{1, 1}}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, PixelData: mustEncodePCX(t, &PCXImage{Width: 3, Height: 1, Pixels: []byte{2, 2, 2}}), SharedPalette: true},
+		{Group: 0, Image: 2, SharedPalette: true, LinkedIndex: 0},
+	}
+	if got := readBackV1Pixels(t, sprites, 2); !bytes.Equal(got, []byte{1, 1}) {
+		t.Errorf("pixels = %v, want [1 1]", got)
+	}
+}
+
+// Guard against needless copies.
+func TestSerializeV1_EmptyNonSharedSpriteWithBackwardLink_IsWrittenWithoutCopy(t *testing.T) {
+	data := mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{7, 8}})
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, PixelData: data, Palette: v1TestPalette()},
+		{Group: 0, Image: 2, Palette: v1TestPalette(), LinkedIndex: 1},
+	}
+	var buf bytes.Buffer
+	if err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites); err != nil {
+		t.Fatal(err)
+	}
+	table, err := ParseV1(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := table.Sprites[2].Length; got != V1PaletteBlockSize {
+		t.Errorf("sprite 2 Length = %d, want %d (palette block only)", got, V1PaletteBlockSize)
+	}
+	if got := readBackV1Pixels(t, sprites, 2); !bytes.Equal(got, []byte{7, 8}) {
+		t.Errorf("pixels = %v, want [7 8]", got)
+	}
+}
+
+func TestSerializeV1_LinkCycleAmongEmptySprites_ReturnsError(t *testing.T) {
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, Palette: v1TestPalette(), LinkedIndex: 2},
+		{Group: 0, Image: 2, Palette: v1TestPalette(), LinkedIndex: 1},
+	}
+	var buf bytes.Buffer
+	err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites)
+	if err == nil || !strings.Contains(err.Error(), "never reaches") {
+		t.Fatalf("err = %v, want one containing \"never reaches\"", err)
+	}
+}
+
+func TestSerializeV1_LinkFix_DoesNotModifyInputSprites(t *testing.T) {
+	palA := make([]byte, V1PaletteBlockSize)
+	palA[3] = 1
+	palB := make([]byte, V1PaletteBlockSize)
+	palB[3] = 2
+	pix := func(b byte) []byte { return mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{b}}) }
+	cases := map[string][]V1WriteSprite{
+		"copy of pixels": {
+			{Group: 0, Image: 0, PixelData: pix(1), Palette: palA},
+			{Group: 0, Image: 1, Palette: palB, LinkedIndex: 0},
+		},
+		"copy with palette kept": {
+			{Group: 0, Image: 0, PixelData: pix(1), Palette: palA},
+			{Group: 1, Image: 0, PixelData: pix(2), Palette: palB},
+			{Group: 0, Image: 0, SharedPalette: true, LinkedIndex: 0},
+		},
+	}
+	for name, sprites := range cases {
+		t.Run(name, func(t *testing.T) {
+			before := make([]V1WriteSprite, len(sprites))
+			copy(before, sprites)
+			if err := SerializeV1(&bytes.Buffer{}, [4]byte{1, 0, 0, 1}, false, sprites); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(sprites, before) {
+				t.Errorf("input modified: %+v, was %+v", sprites, before)
+			}
+		})
+	}
+}
+
+func TestSerializeV1_MissingOwnPalette_ReturnsError(t *testing.T) {
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()[:10]},
+	}
+	err := SerializeV1(&bytes.Buffer{}, [4]byte{1, 0, 0, 1}, false, sprites)
+	if err == nil || !strings.Contains(err.Error(), "needs its own 768-byte Palette, got 10 bytes") {
+		t.Fatalf("err = %v, want one naming the missing 768-byte Palette", err)
+	}
+}
+
+func TestSerializeV1_TwoHopEmptyChain_ReadsBackFinalTargetPixels(t *testing.T) {
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, Palette: v1TestPalette(), LinkedIndex: 2}, // 1 -> 2 -> 3
+		{Group: 0, Image: 2, Palette: v1TestPalette(), LinkedIndex: 3},
+		{Group: 0, Image: 3, PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{8, 9}}), Palette: v1TestPalette()},
+	}
+	for _, i := range []int{1, 2} {
+		if got := readBackV1Pixels(t, sprites, i); !bytes.Equal(got, []byte{8, 9}) {
+			t.Errorf("sprite %d pixels = %v, want [8 9]", i, got)
+		}
+	}
+}
+
+func TestSerializeV1_EmptySharedOriginSpriteAfterOtherPalette_KeepsPreviousEntryPalette(t *testing.T) {
+	palA := make([]byte, V1PaletteBlockSize)
+	palA[3], palA[4], palA[5] = 1, 2, 3
+	palB := make([]byte, V1PaletteBlockSize)
+	palB[3], palB[4], palB[5] = 40, 50, 60
+	sprites := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: palA},
+		{Group: 1, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{2}}), Palette: palB},
+		// Once it carries pixels, a shared (0,0) sprite would take sprite
+		// 0's palette; as a Length 0 sprite it read the previous entry's (B).
+		{Group: 0, Image: 0, SharedPalette: true, LinkedIndex: 0},
+	}
+	var buf bytes.Buffer
+	if err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites); err != nil {
+		t.Fatal(err)
+	}
+	table, err := ParseV1(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ResolveV1Palette(table, bytes.NewReader(buf.Bytes()), 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p[1].R != 40 || p[1].G != 50 || p[1].B != 60 {
+		t.Errorf("palette color 1 = %+v, want (40,50,60)", p[1])
+	}
+	if got := readBackV1Pixels(t, sprites, 2); !bytes.Equal(got, []byte{1}) {
+		t.Errorf("pixels = %v, want [1]", got)
 	}
 }

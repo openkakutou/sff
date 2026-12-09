@@ -213,13 +213,11 @@ func TestResolveV1Pixels_NonSharedSpriteEOF_StillReturnsError(t *testing.T) {
 // the terminal case of the v1 linking rule (decision 011): table index 0
 // can never inherit pixel data from an earlier entry, since none exists.
 func TestLoad_V1FirstSpriteHasNoPixelDataOfItsOwn_ReturnsDescriptiveError(t *testing.T) {
+	// SerializeV1 never writes a first sprite without pixels (it copies its
+	// link target's), so the file is patched: sprite 0's declared Length
+	// (subheader bytes 4..8, right after the 512-byte header) is zeroed.
 	sprites := []V1WriteSprite{
-		// index 0: no PixelData; SerializeV1 requires a valid (in-range,
-		// non-self) LinkedIndex to accept a linked sprite at all, but the
-		// corrected read-side rule never consults it for a zero-length
-		// sprite — table index 0 has no earlier entry to inherit from
-		// regardless of what it points to.
-		{Group: 0, Image: 0, SharedPalette: true, LinkedIndex: 1},
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
 		{Group: 0, Image: 1, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
 	}
 
@@ -227,10 +225,11 @@ func TestLoad_V1FirstSpriteHasNoPixelDataOfItsOwn_ReturnsDescriptiveError(t *tes
 	if err := SerializeV1(&buf, [4]byte{1, 0, 0, 1}, false, sprites); err != nil {
 		t.Fatalf("test setup: SerializeV1 failed: %v", err)
 	}
+	copy(buf.Bytes()[headerSize+4:headerSize+8], []byte{0, 0, 0, 0})
 
 	_, err := Load(bytes.NewReader(buf.Bytes()))
-	if err == nil {
-		t.Fatal("expected an error for a first sprite with no pixel data of its own, got nil")
+	if err == nil || !strings.Contains(err.Error(), "no pixel data of its own") {
+		t.Fatalf("err = %v, want one containing \"no pixel data of its own\"", err)
 	}
 }
 
@@ -691,10 +690,10 @@ func TestLoad_V1BackwardLinkedSpriteFollowedByZeroLengthSprites_MatchesPerSprite
 		{Group: 0, Image: 0, SharedPalette: false, PixelData: ownerPCX, Palette: v1TestPalette()},
 		{Group: 0, Image: 1, SharedPalette: true, PixelData: linkTargetPCX},
 		{Group: 0, Image: 2, SharedPalette: true, PixelData: linkingPCX, LinkedIndex: 1}, // backward link to sprite 1
-		{Group: 0, Image: 3, SharedPalette: true},                                        // zero-length: inherits 2 -> owner 1
-		{Group: 0, Image: 4, SharedPalette: true},
+		{Group: 0, Image: 3, SharedPalette: true, LinkedIndex: 1},                        // zero-length: inherits 2 -> owner 1
+		{Group: 0, Image: 4, SharedPalette: true, LinkedIndex: 1},
 		{Group: 0, Image: 5, SharedPalette: true, PixelData: linkingPCX}, // own data again
-		{Group: 0, Image: 6, SharedPalette: true},
+		{Group: 0, Image: 6, SharedPalette: true, LinkedIndex: 5},
 	}
 	data := serializeV1ForTest(t, true, sprites)
 	table, err := ParseV1(bytes.NewReader(data))
@@ -704,6 +703,12 @@ func TestLoad_V1BackwardLinkedSpriteFollowedByZeroLengthSprites_MatchesPerSprite
 	groups, err := Load(bytes.NewReader(data))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+
+	for _, i := range []int{3, 4, 6} {
+		if table.Sprites[i].Length != 0 {
+			t.Errorf("sprite %d Length = %d, want 0 (written without a copy)", i, table.Sprites[i].Length)
+		}
 	}
 
 	wantDims := [][2]int{{1, 2}, {2, 1}, {2, 1}, {2, 1}, {2, 1}, {4, 1}, {4, 1}}

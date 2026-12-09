@@ -187,7 +187,8 @@ func TestAddV1Sprite_Errors(t *testing.T) {
 	}{
 		{"duplicate key", V1WriteSprite{Group: 5, Image: 0, PixelData: data, Palette: v1TestPalette()}, "already exists"},
 		{"missing own palette", V1WriteSprite{Group: 9, Image: 1, PixelData: data}, "768-byte Palette"},
-		{"link out of range", V1WriteSprite{Group: 9, Image: 1, Palette: v1TestPalette(), LinkedIndex: 7}, "out-of-range index 7"},
+		{"link out of range", V1WriteSprite{Group: 9, Image: 1, Palette: v1TestPalette(), LinkedIndex: 8}, "out-of-range index 8"},
+		{"self link", V1WriteSprite{Group: 9, Image: 1, Palette: v1TestPalette(), LinkedIndex: 7}, "links to itself"},
 		{"negative link", V1WriteSprite{Group: 9, Image: 1, Palette: v1TestPalette(), LinkedIndex: -1}, "out-of-range"},
 	}
 	for _, c := range cases {
@@ -376,15 +377,76 @@ func TestRemoveV1Sprite_NotFound_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestRemoveV1Sprite_UnresolvableRemovedSpriteWithDependent_ReturnsError(t *testing.T) {
-	// Sprite 1 has no pixel data and a link readers ignore (index 0 means
-	// "no link"), so it resolves to nothing; sprite 2 links to it.
+func TestRemoveV1Sprite_BrokenSpriteItself_RepairsTheSlice(t *testing.T) {
+	pix := []byte{5, 6}
 	sheet := []V1WriteSprite{
-		{Group: 0, Image: 0, PixelData: []byte{1}, Palette: v1TestPalette()},
-		{Group: 0, Image: 1, Palette: v1TestPalette()},
-		{Group: 0, Image: 2, Palette: v1TestPalette(), LinkedIndex: 1},
+		{Group: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: pix}), Palette: v1TestPalette()},
+		{Group: 1, Palette: v1TestPalette(), LinkedIndex: 7},
 	}
-	_, err := RemoveV1Sprite(sheet, 0, 1)
+	out, err := RemoveV1Sprite(sheet, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pixelsReadBack(t, out); len(got) != 1 || !bytes.Equal(got[0], pix) {
+		t.Errorf("pixels after removal = %v, want [%v]", got, pix)
+	}
+}
+
+func TestRemoveV1Sprite_UnrelatedBrokenChain_DoesNotMakeItFail(t *testing.T) {
+	data := mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}})
+	sheet := []V1WriteSprite{
+		{Group: 0, PixelData: data, Palette: v1TestPalette()},
+		{Group: 1, PixelData: data, Palette: v1TestPalette()},
+		{Group: 2, Palette: v1TestPalette(), LinkedIndex: 3}, // 2 -> 3 -> 2
+		{Group: 3, Palette: v1TestPalette(), LinkedIndex: 2},
+	}
+	out, err := RemoveV1Sprite(sheet, 0, 0)
+	if err != nil {
+		t.Fatalf("removing a sprite unrelated to the broken chain failed: %v", err)
+	}
+	err = SerializeV1(&bytes.Buffer{}, [4]byte{1, 0, 0, 1}, false, out)
+	if err == nil || !strings.Contains(err.Error(), "never reaches") {
+		t.Fatalf("SerializeV1 err = %v, want one containing \"never reaches\"", err)
+	}
+}
+
+func TestRemoveV1Sprite_UnrelatedSelfLinkedSprite_StaysRefused(t *testing.T) {
+	data := mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}})
+	own := func(g int) V1WriteSprite { return V1WriteSprite{Group: g, PixelData: data, Palette: v1TestPalette()} }
+	sheet := []V1WriteSprite{own(0), own(1), {Group: 2, Palette: v1TestPalette(), LinkedIndex: 2}, own(3)}
+	out, err := RemoveV1Sprite(sheet, 3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = SerializeV1(&bytes.Buffer{}, [4]byte{1, 0, 0, 1}, false, out)
+	if err == nil || !strings.Contains(err.Error(), "links to itself") {
+		t.Fatalf("SerializeV1 err = %v, want one containing \"links to itself\"", err)
+	}
+}
+
+func TestRemoveV1Sprite_OutOfRangeLinkedSprite_StaysRefused(t *testing.T) {
+	data := mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}})
+	sheet := []V1WriteSprite{
+		{Group: 0, PixelData: data, Palette: v1TestPalette()},
+		{Group: 1, Palette: v1TestPalette(), LinkedIndex: 7},
+	}
+	out, err := RemoveV1Sprite(sheet, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = SerializeV1(&bytes.Buffer{}, [4]byte{1, 0, 0, 1}, false, out)
+	if err == nil || !strings.Contains(err.Error(), "out-of-range") {
+		t.Fatalf("SerializeV1 err = %v, want one containing \"out-of-range\"", err)
+	}
+}
+
+func TestRemoveV1Sprite_UnresolvableRemovedSpriteWithExplicitDependent_ReturnsError(t *testing.T) {
+	sheet := []V1WriteSprite{
+		{Group: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
+		{Group: 1, Palette: v1TestPalette(), LinkedIndex: 2}, // 1 -> 2 -> 1: never resolves
+		{Group: 2, Palette: v1TestPalette(), LinkedIndex: 1},
+	}
+	_, err := RemoveV1Sprite(sheet, 1, 0)
 	if err == nil || !strings.Contains(err.Error(), "does not resolve") {
 		t.Fatalf("err = %v, want a \"does not resolve\" error", err)
 	}
@@ -424,11 +486,15 @@ func TestRemoveV1Sprite_ZeroLengthCopyAfterRemovedSprite_StillSerializes(t *test
 		return V1WriteSprite{Group: g, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{byte(g + 1)}}), Palette: v1TestPalette()}
 	}
 	cases := []struct {
-		name  string
-		sheet []V1WriteSprite
+		name       string
+		sheet      []V1WriteSprite
+		wantLength int // PixelData length of the copy in the result
+		wantLink   int
 	}{
-		{"link becomes self-referencing", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 1}}},
-		{"link becomes out of range", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 3}, own(3)}},
+		// The previous entry already resolves to the link target: stays a zero-length copy.
+		{"link becomes self-referencing", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 1}}, 0, 0},
+		// The previous entry has other pixels than the link target: written as a copy.
+		{"link becomes out of range", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 3}, own(3)}, len(own(3).PixelData), 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -440,9 +506,95 @@ func TestRemoveV1Sprite_ZeroLengthCopyAfterRemovedSprite_StillSerializes(t *test
 			got := renderV1(t, out) // serializes, re-parses and decodes
 			assertRenderedLike(t, got, want, [2]int{0, 0})
 			copyOut := out[1]
-			if len(copyOut.PixelData) != 0 || copyOut.LinkedIndex == 1 || copyOut.LinkedIndex < 0 || copyOut.LinkedIndex >= len(out) {
-				t.Errorf("zero-length copy has an invalid link: %+v", copyOut)
+			if len(copyOut.PixelData) != c.wantLength || copyOut.LinkedIndex != c.wantLink {
+				t.Errorf("copy has %d pixel bytes and link %d, want %d and %d", len(copyOut.PixelData), copyOut.LinkedIndex, c.wantLength, c.wantLink)
 			}
 		})
+	}
+}
+
+func TestAddV1Sprite_LinkChainNeverReachingPixels_ReturnsError(t *testing.T) {
+	data := mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}})
+	sheet := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: data, Palette: v1TestPalette()},
+		{Group: 0, Image: 1, Palette: v1TestPalette(), LinkedIndex: 2}, // 1 -> 2 -> 1
+		{Group: 0, Image: 2, Palette: v1TestPalette(), LinkedIndex: 1},
+	}
+	_, err := AddV1Sprite(sheet, V1WriteSprite{Group: 0, Image: 3, Palette: v1TestPalette(), LinkedIndex: 1})
+	if err == nil || !strings.Contains(err.Error(), "never reaches") {
+		t.Fatalf("err = %v, want one containing \"never reaches\"", err)
+	}
+}
+
+// pixelsReadBack serializes sprites and returns the pixels each one reads
+// back, by index.
+func pixelsReadBack(t *testing.T, sprites []V1WriteSprite) [][]byte {
+	t.Helper()
+	data := serializeV1Sheet(t, sprites)
+	table, err := ParseV1(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := make([][]byte, len(sprites))
+	for i := range sprites {
+		img, err := ResolveV1Pixels(table, bytes.NewReader(data), i)
+		if err != nil {
+			t.Fatalf("ResolveV1Pixels(%d): %v", i, err)
+		}
+		res[i] = img.Pixels
+	}
+	return res
+}
+
+func TestRemoveV1Sprite_EmptySharedSpriteLinkedToIndexZero_KeepsPixelsTheFileReadBack(t *testing.T) {
+	pixA := []byte{1, 1}
+	pixB := []byte{2, 2, 2}
+	sheet := []V1WriteSprite{
+		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: pixA}), Palette: v1TestPalette()},
+		{Group: 0, Image: 1, SharedPalette: true, PixelData: mustEncodePCX(t, &PCXImage{Width: 3, Height: 1, Pixels: pixB})},
+		{Group: 0, Image: 2, SharedPalette: true, LinkedIndex: 0},
+	}
+	out, err := RemoveV1Sprite(sheet, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pixelsReadBack(t, out)
+	if !bytes.Equal(got[0], pixA) || !bytes.Equal(got[1], pixA) {
+		t.Errorf("pixels after removal = %v, want both sprites to read %v", got, pixA)
+	}
+}
+
+func TestRemoveV1Sprite_EmptySpriteLinkedForwardToRemovedSprite_KeepsItsTargetPixels(t *testing.T) {
+	pixX := []byte{3}
+	pixY := []byte{4, 4}
+	sheet := []V1WriteSprite{
+		{Group: 0, Image: 0, SharedPalette: true, LinkedIndex: 1},
+		{Group: 0, Image: 1, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: pixX}), Palette: v1TestPalette()},
+		{Group: 0, Image: 2, PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: pixY}), Palette: v1TestPalette()},
+	}
+	out, err := RemoveV1Sprite(sheet, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pixelsReadBack(t, out)
+	if !bytes.Equal(got[0], pixX) || !bytes.Equal(got[1], pixY) {
+		t.Errorf("pixels after removal = %v, want [%v %v]", got, pixX, pixY)
+	}
+}
+
+func TestRemoveV1Sprite_EmptySpriteLinkedToOnlyOtherSprite_StillSerializes(t *testing.T) {
+	pixX := []byte{3}
+	sheet := []V1WriteSprite{
+		{Group: 0, Image: 0, SharedPalette: true, LinkedIndex: 1},
+		{Group: 0, Image: 1, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: pixX}), Palette: v1TestPalette()},
+		{Group: 0, Image: 2, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{4}}), Palette: v1TestPalette()},
+	}
+	out, err := RemoveV1Sprite(sheet, 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pixelsReadBack(t, out)
+	if !bytes.Equal(got[0], pixX) {
+		t.Errorf("sprite 0 reads %v, want %v", got[0], pixX)
 	}
 }

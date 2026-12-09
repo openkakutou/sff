@@ -21,10 +21,14 @@ import (
 // The slice's linking semantics are the ones ParseV1 + ResolveV1Pixels /
 // ResolveV1Palette apply when the serialized file is read back (see
 // .vibe/decisions/011-v1-sprite-linking-and-palette-inheritance-rules.md and
-// 015): a sprite with SharedPalette true and no PixelData is written with
-// Length 0 and always copies the previous sprite's pixels and palette
-// (LinkedIndex is not consulted); a sprite with a non-empty own span whose
-// LinkedIndex is a backward, non-zero index uses that sprite's pixels.
+// 015): the reader gives a sprite whose declared Length is 0 (SharedPalette
+// true, no PixelData) the previous entry's pixels and palette, ignoring
+// LinkedIndex, and follows LinkedIndex of a sprite with a non-empty span
+// only when it is a backward, non-zero index. SerializeV1 (through
+// v1ReadableLinks) keeps a sprite without PixelData in that linked form only
+// when the reader already resolves it to its LinkedIndex target's pixels,
+// and otherwise writes a copy of them; so the slices these functions work on
+// are first materialized the same way.
 
 // v1Length is the subheader Length SerializeV1 writes for s.
 func v1Length(s V1WriteSprite) int {
@@ -90,6 +94,28 @@ func v1Resolve(sprites []V1WriteSprite, table *V1SpriteTable, k int) v1Resolved 
 	return v1Resolved{pix: sprites[owner].PixelData, pal: pal, owner: owner, ok: true}
 }
 
+// v1RequestedPixels returns the PCX bytes sprite k is meant to draw: its own
+// PixelData, or, when empty, those of its LinkedIndex target, followed the
+// same way. It fails when a link is out of range, points at its own sprite,
+// or the chain among empty sprites never reaches pixel data (a cycle).
+func v1RequestedPixels(sprites []V1WriteSprite, k int) ([]byte, error) {
+	j := k
+	for range len(sprites) + 1 {
+		if len(sprites[j].PixelData) > 0 {
+			return sprites[j].PixelData, nil
+		}
+		link := sprites[j].LinkedIndex
+		if link < 0 || link >= len(sprites) {
+			return nil, fmt.Errorf("sff: v1: sprite %d links to out-of-range index %d (have %d sprites)", j, link, len(sprites))
+		}
+		if link == j {
+			return nil, fmt.Errorf("sff: v1: sprite %d has no pixel data and links to itself", j)
+		}
+		j = link
+	}
+	return nil, fmt.Errorf("sff: v1: sprite %d has no pixel data and its link chain never reaches any", k)
+}
+
 func findV1Sprite(sprites []V1WriteSprite, group, image int) int {
 	for i, s := range sprites {
 		if s.Group == group && s.Image == image {
@@ -102,8 +128,8 @@ func findV1Sprite(sprites []V1WriteSprite, group, image int) int {
 // AddV1Sprite returns a copy of sprites with s appended at the end, so
 // every existing LinkedIndex stays valid. It rejects what SerializeV1
 // would reject (a non-shared sprite without a 768-byte Palette, a link
-// that is out of range or self-referencing) and a (Group, Image) key
-// already present.
+// that is out of range, self-referencing or never reaching pixel data) and a
+// (Group, Image) key already present.
 func AddV1Sprite(sprites []V1WriteSprite, s V1WriteSprite) ([]V1WriteSprite, error) {
 	if findV1Sprite(sprites, s.Group, s.Image) >= 0 {
 		return nil, fmt.Errorf("sff: v1: sprite (group %d, image %d) already exists", s.Group, s.Image)
@@ -111,12 +137,13 @@ func AddV1Sprite(sprites []V1WriteSprite, s V1WriteSprite) ([]V1WriteSprite, err
 	if !s.SharedPalette && len(s.Palette) != V1PaletteBlockSize {
 		return nil, fmt.Errorf("sff: v1: sprite does not share a palette and needs its own %d-byte Palette, got %d bytes", V1PaletteBlockSize, len(s.Palette))
 	}
-	if len(s.PixelData) == 0 && (s.LinkedIndex < 0 || s.LinkedIndex >= len(sprites)) {
-		return nil, fmt.Errorf("sff: v1: sprite links to out-of-range index %d (have %d sprites)", s.LinkedIndex, len(sprites))
-	}
 	out := make([]V1WriteSprite, len(sprites), len(sprites)+1)
 	copy(out, sprites)
-	return append(out, s), nil
+	out = append(out, s)
+	if _, err := v1RequestedPixels(out, len(sprites)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ReplaceV1Sprite returns a copy of sprites in which the sprite at (group,
@@ -174,12 +201,18 @@ func ReplaceV1Sprite(sprites []V1WriteSprite, group, image int, pixelData, palet
 //     resolved PixelData.
 //
 // It fails if no sprite has that key, or if a sprite that depends on the
-// removed one cannot be resolved in the input.
+// removed one cannot be resolved in the input. A sprite with an invalid
+// link does not make it fail: that sprite keeps its invalid link (renumbered,
+// or out of range when it pointed at the removed sprite), so SerializeV1
+// still refuses the result.
 func RemoveV1Sprite(sprites []V1WriteSprite, group, image int) ([]V1WriteSprite, error) {
 	r := findV1Sprite(sprites, group, image)
 	if r < 0 {
 		return nil, fmt.Errorf("sff: v1: sprite (group %d, image %d) not found", group, image)
 	}
+	// Sprites with an invalid link stay unmaterialized (they do not resolve);
+	// the checks below decide whether the removal depends on them.
+	sprites, _ = v1ReadableLinks(sprites)
 	oldTable := v1TableOf(sprites)
 	old := make([]v1Resolved, len(sprites))
 	for k := range sprites {
@@ -216,6 +249,10 @@ func RemoveV1Sprite(sprites []V1WriteSprite, group, image int) ([]V1WriteSprite,
 		}
 		return i
 	}
+	brokenLink := func(k int) bool {
+		_, err := v1RequestedPixels(sprites, k)
+		return err != nil
+	}
 	out := make([]V1WriteSprite, 0, len(sprites)-1)
 	oldOf := make([]int, 0, len(sprites)-1)
 	for k, s := range sprites {
@@ -226,6 +263,14 @@ func RemoveV1Sprite(sprites []V1WriteSprite, group, image int) ([]V1WriteSprite,
 		case k == first:
 			s.PixelData = sprites[r].PixelData
 			s.LinkedIndex = 0
+		case brokenLink(k):
+			// Keeps its meaning, so SerializeV1 still refuses it: a link to
+			// the removed sprite becomes out of range.
+			if s.LinkedIndex == r {
+				s.LinkedIndex = len(sprites) - 1
+			} else {
+				s.LinkedIndex = newIdx(s.LinkedIndex)
+			}
 		case explicit(k):
 			t := s.LinkedIndex
 			if t == r {
@@ -238,10 +283,10 @@ func RemoveV1Sprite(sprites []V1WriteSprite, group, image int) ([]V1WriteSprite,
 		case len(s.PixelData) > 0:
 			s.LinkedIndex = 0
 		default:
-			// A zero-length copy follows the previous table entry whatever
-			// its stored LinkedIndex says, but SerializeV1 still demands a
-			// valid, non-self index: use the previous entry (or the next
-			// one for the very first sprite).
+			// A zero-length copy takes the previous entry's pixels, and
+			// SerializeV1 keeps it that way only while its LinkedIndex
+			// targets those same pixels: point at the previous entry (or the
+			// next one for the very first sprite).
 			s.LinkedIndex = max(len(out)-1, 0)
 			if len(out) == 0 && len(sprites) > 2 {
 				s.LinkedIndex = 1

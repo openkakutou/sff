@@ -4,6 +4,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A v1 sheet written with a sprite that reuses another sprite's image now reads back that image, in this library and in Ikemen GO. A reuse the file format cannot express (of the first sprite, of a later sprite, or after a sprite with another image) is written as a copy of the image, with the sprite's colours unchanged, instead of reading back another image or failing to load. A reuse that never reaches an image (a loop) is refused. Removing a sprite keeps every other sprite's image as the written file showed it, and removing a sprite whose reuse is broken is allowed.
+
 ## [0.10.2] - 2026-12-09
 
 ### Fixed

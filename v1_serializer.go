@@ -1,6 +1,7 @@
 package sff
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -46,7 +47,9 @@ type V1WriteSprite struct {
 	Palette []byte
 	// LinkedIndex is the index, within the Sprites slice passed to
 	// SerializeV1, of the sprite this one shares pixel data with. Only
-	// meaningful when PixelData is empty.
+	// meaningful when PixelData is empty. SerializeV1 writes the link as is
+	// when readers follow it, and otherwise writes a copy of the target's
+	// pixels (LinkedIndex 0) so the file reads back the target's pixels.
 	LinkedIndex int
 }
 
@@ -64,6 +67,11 @@ type V1WriteSprite struct {
 // disagree with what is actually written: ImageCount is len(sprites), and
 // GroupCount is the number of distinct Group values present.
 //
+// A sprite without PixelData reads back the pixels of its LinkedIndex target
+// (followed recursively); SerializeV1 returns an error when the link is out
+// of range, self-referencing or never reaches pixel data. The sprites slice
+// is not modified.
+//
 // SerializeV1 always produces a fresh, valid layout — it does not attempt
 // to reproduce any original file's exact byte layout or PCX encoding
 // choices; see
@@ -73,15 +81,10 @@ func SerializeV1(w io.Writer, version [4]byte, sharedPalette bool, sprites []V1W
 		if !s.SharedPalette && len(s.Palette) != V1PaletteBlockSize {
 			return fmt.Errorf("sff: v1: sprite %d does not share a palette and needs its own %d-byte Palette, got %d bytes", i, V1PaletteBlockSize, len(s.Palette))
 		}
-		if len(s.PixelData) > 0 {
-			continue
-		}
-		if s.LinkedIndex < 0 || s.LinkedIndex >= len(sprites) {
-			return fmt.Errorf("sff: v1: sprite %d links to out-of-range index %d (have %d sprites)", i, s.LinkedIndex, len(sprites))
-		}
-		if s.LinkedIndex == i {
-			return fmt.Errorf("sff: v1: sprite %d has no pixel data and links to itself", i)
-		}
+	}
+	sprites, err := v1ReadableLinks(sprites)
+	if err != nil {
+		return err
 	}
 
 	groups := make(map[int]struct{}, len(sprites))
@@ -89,23 +92,11 @@ func SerializeV1(w io.Writer, version [4]byte, sharedPalette bool, sprites []V1W
 		groups[s.Group] = struct{}{}
 	}
 
-	// A sprite that does not share its palette embeds its own trailing
-	// V1PaletteBlockSize-byte block, folded into its declared Length rather
-	// than following it — see
-	// .vibe/decisions/012-v1-palette-block-lives-inside-declared-length.md.
-	ownLength := func(s V1WriteSprite) uint32 {
-		n := uint32(len(s.PixelData))
-		if !s.SharedPalette {
-			n += V1PaletteBlockSize
-		}
-		return n
-	}
-
 	offsets := make([]uint32, len(sprites))
 	cur := uint32(headerSize)
 	for i, s := range sprites {
 		offsets[i] = cur
-		cur += subheaderSize + ownLength(s)
+		cur += subheaderSize + uint32(v1Length(s))
 	}
 
 	if err := writeV1Header(w, version, sharedPalette, len(groups), len(sprites), offsets); err != nil {
@@ -117,7 +108,7 @@ func SerializeV1(w io.Writer, version [4]byte, sharedPalette bool, sprites []V1W
 		if i+1 < len(sprites) {
 			next = offsets[i+1]
 		}
-		if err := writeV1Subheader(w, next, ownLength(s), s); err != nil {
+		if err := writeV1Subheader(w, next, uint32(v1Length(s)), s); err != nil {
 			return fmt.Errorf("sff: v1: writing sprite %d subheader: %w", i, err)
 		}
 		if len(s.PixelData) > 0 {
@@ -133,6 +124,48 @@ func SerializeV1(w io.Writer, version [4]byte, sharedPalette bool, sprites []V1W
 	}
 
 	return nil
+}
+
+// v1ReadableLinks returns a copy of sprites (input untouched, see the
+// aliasing contract in v1_edit.go) in which every sprite without PixelData
+// that the reader would not resolve to its link target's pixels carries a
+// copy of those pixels instead, with LinkedIndex 0. A copy that would change
+// the palette the sprite resolves to gets that palette as its own block.
+// Sprites are handled in order: the reader's resolution of entry i only
+// depends on entries up to i. A sprite whose link v1RequestedPixels refuses
+// is left as is; the first such error is returned along with the slice, so
+// a caller that must refuse them (SerializeV1) can, and one that repairs the
+// slice (RemoveV1Sprite) can go on.
+func v1ReadableLinks(sprites []V1WriteSprite) ([]V1WriteSprite, error) {
+	var firstErr error
+	out := make([]V1WriteSprite, len(sprites))
+	copy(out, sprites)
+	table := v1TableOf(out)
+	for i, s := range out {
+		if len(s.PixelData) > 0 {
+			continue
+		}
+		want, err := v1RequestedPixels(out, i)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		before := v1Resolve(out, table, i)
+		if before.ok && bytes.Equal(before.pix, want) {
+			continue
+		}
+		s.PixelData, s.LinkedIndex = want, 0
+		out[i] = s
+		table.Sprites[i] = v1Entry(s)
+		after := v1Resolve(out, table, i)
+		if len(before.pal) == V1PaletteBlockSize && !bytes.Equal(before.pal, after.pal) {
+			out[i].Palette, out[i].SharedPalette = before.pal, false
+			table.Sprites[i] = v1Entry(out[i])
+		}
+	}
+	return out, firstErr
 }
 
 // writeV1Header writes the fixed 512-byte .sff v1 file header.
@@ -162,7 +195,7 @@ func writeV1Header(w io.Writer, version [4]byte, sharedPalette bool, groupCount,
 
 // writeV1Subheader writes one sprite's fixed 32-byte .sff v1 subheader.
 // length is the sprite's full declared Length (pixel data plus its own
-// trailing palette block, when it has one — see ownLength in SerializeV1),
+// trailing palette block, when it has one — see v1Length),
 // not simply len(s.PixelData).
 func writeV1Subheader(w io.Writer, next, length uint32, s V1WriteSprite) error {
 	sub := make([]byte, subheaderSize)
