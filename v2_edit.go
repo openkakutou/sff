@@ -49,7 +49,7 @@ func findV2Palette(palettes []V2WritePalette, group, number int) int {
 // AddV2Sprite returns a copy of sprites with s appended at the end, so
 // every existing LinkedIndex stays valid. It rejects a (Group, Image) key
 // already present, a link (empty PixelData) whose LinkedIndex is not an
-// existing sprite, and a PaletteIndex outside palettes (an empty palette
+// existing sprite or whose chain never reaches pixel data, and a PaletteIndex outside palettes (an empty palette
 // table accepts index 0, as direct-color sprites carry one regardless).
 func AddV2Sprite(sprites []V2WriteSprite, palettes []V2WritePalette, s V2WriteSprite) ([]V2WriteSprite, error) {
 	if findV2Sprite(sprites, s.Group, s.Image) >= 0 {
@@ -63,7 +63,11 @@ func AddV2Sprite(sprites []V2WriteSprite, palettes []V2WritePalette, s V2WriteSp
 	}
 	out := make([]V2WriteSprite, len(sprites), len(sprites)+1)
 	copy(out, sprites)
-	return append(out, s), nil
+	out = append(out, s)
+	if _, err := v2RequestedSprite(out, len(sprites)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ReplaceV2Sprite returns a copy of sprites in which the sprite at (group,
@@ -148,7 +152,7 @@ func RemoveV2Sprite(sprites []V2WriteSprite, group, image int) ([]V2WriteSprite,
 // AddV2Palette returns a copy of palettes with p appended at the end, so
 // existing PaletteIndex and LinkedIndex values stay valid. It rejects a
 // (Group, Number) key already present and a link (empty ColorData) whose
-// LinkedIndex is not an existing bank.
+// LinkedIndex is not an existing bank or whose chain never reaches color data.
 func AddV2Palette(palettes []V2WritePalette, p V2WritePalette) ([]V2WritePalette, error) {
 	if findV2Palette(palettes, p.Group, p.Number) >= 0 {
 		return nil, fmt.Errorf("sff: v2: palette (group %d, number %d) already exists", p.Group, p.Number)
@@ -158,7 +162,11 @@ func AddV2Palette(palettes []V2WritePalette, p V2WritePalette) ([]V2WritePalette
 	}
 	out := make([]V2WritePalette, len(palettes), len(palettes)+1)
 	copy(out, palettes)
-	return append(out, p), nil
+	out = append(out, p)
+	if _, err := v2RequestedPalette(out, len(palettes)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // RemoveV2Palette returns copies of palettes and sprites without the bank

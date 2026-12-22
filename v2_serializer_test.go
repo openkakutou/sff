@@ -2,6 +2,9 @@ package sff
 
 import (
 	"bytes"
+	"image/color"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -250,5 +253,181 @@ func TestSerializeV2_WriterError_IsPropagated(t *testing.T) {
 	err := SerializeV2(failingWriter{}, [4]byte{0, 1, 0, 2}, sprites, nil)
 	if err == nil {
 		t.Fatal("expected the writer's error to be propagated, got nil")
+	}
+}
+
+// v2Resolved is what a reader gives for one sprite: its pixels and size from
+// ResolveSpritePixels, its axis and palette bank from Load.
+type v2Resolved struct {
+	pixels        []color.RGBA
+	width, height int
+	axisX, axisY  int
+}
+
+// resolveAllV2 serializes the sheet and reads every sprite back through Load
+// and ResolveSpritePixels, which follow a link as Ikemen GO does. It fails the
+// test when any sprite does not resolve.
+func resolveAllV2(t *testing.T, sprites []V2WriteSprite, palettes []V2WritePalette) map[[2]int]v2Resolved {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, sprites, palettes); err != nil {
+		t.Fatalf("SerializeV2: %v", err)
+	}
+	r := bytes.NewReader(buf.Bytes())
+	groups, err := Load(r)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	out := map[[2]int]v2Resolved{}
+	for _, g := range groups {
+		for _, s := range g.Sprites {
+			px, w, h, err := ResolveSpritePixels(r, s.Group, s.Image, nil)
+			if err != nil {
+				t.Fatalf("ResolveSpritePixels(%d, %d): %v", s.Group, s.Image, err)
+			}
+			out[[2]int{s.Group, s.Image}] = v2Resolved{px, w, h, s.AxisX, s.AxisY}
+		}
+	}
+	return out
+}
+
+// bank0 and bank1 colors of linkedV2Palettes, for indices 0, 1, 2.
+var (
+	v2Bank0 = []color.RGBA{{R: 10, G: 20, B: 30, A: 255}, {R: 40, G: 50, B: 60, A: 255}, {R: 70, G: 80, B: 90, A: 255}}
+	v2Bank1 = []color.RGBA{{R: 110, G: 120, B: 130, A: 255}, {R: 140, G: 150, B: 160, A: 255}, {R: 170, G: 180, B: 190, A: 255}}
+)
+
+func colorsOf(bank []color.RGBA, indices ...int) []color.RGBA {
+	out := make([]color.RGBA, len(indices))
+	for i, n := range indices {
+		out[i] = bank[n]
+	}
+	return out
+}
+
+func v2RawOwner(group, image int, indices ...byte) V2WriteSprite {
+	return V2WriteSprite{Group: group, Image: image, Width: len(indices), Height: 1, Format: V2FormatRaw, ColorDepth: 8, PixelData: indices}
+}
+
+func TestSerializeV2_LinkToALaterSprite_IsWrittenAsACopyThatReadsBack(t *testing.T) {
+	linked := V2WriteSprite{Group: 0, Image: 0, Width: 1, Height: 1, AxisX: 5, AxisY: 6, Format: V2FormatRaw, ColorDepth: 8, PaletteIndex: 1, LinkedIndex: 1}
+	sprites := []V2WriteSprite{linked, v2RawOwner(0, 1, 2, 0, 1)}
+
+	got := resolveAllV2(t, sprites, linkedV2Palettes())
+
+	want := v2Resolved{pixels: colorsOf(v2Bank1, 2, 0, 1), width: 3, height: 1, axisX: 5, axisY: 6}
+	if !reflect.DeepEqual(got[[2]int{0, 0}], want) {
+		t.Errorf("linked sprite = %+v, want the owner's pixels and size with its own axis and bank 1: %+v", got[[2]int{0, 0}], want)
+	}
+	if sprites[0].LinkedIndex != 1 || len(sprites[0].PixelData) != 0 {
+		t.Errorf("SerializeV2 modified its input: %+v", sprites[0])
+	}
+	var buf bytes.Buffer
+	if err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, sprites, linkedV2Palettes()); err != nil {
+		t.Fatal(err)
+	}
+	table, err := ParseV2(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.Sprites[0].Length == 0 {
+		t.Error("the link to a later sprite was written as a link, which Ikemen GO draws as nothing")
+	}
+}
+
+func TestSerializeV2_LinkToAnEarlierSprite_IsWrittenAsALink(t *testing.T) {
+	sprites := []V2WriteSprite{v2RawOwner(0, 0, 1, 2), {Group: 0, Image: 1, Width: 2, Height: 1, PaletteIndex: 1, LinkedIndex: 0}}
+	var buf bytes.Buffer
+	if err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, sprites, linkedV2Palettes()); err != nil {
+		t.Fatal(err)
+	}
+	table, err := ParseV2(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.Sprites[1].Length != 0 || table.Sprites[1].LinkedIndex != 0 {
+		t.Errorf("sprite 1 = %+v, want a zero-length link to sprite 0", table.Sprites[1])
+	}
+}
+
+func TestSerializeV2_LinkToAnEarlierSpriteThatLinksForward_ReadsBackTheOwnersPixels(t *testing.T) {
+	sprites := []V2WriteSprite{
+		v2RawOwner(0, 0, 0),
+		{Group: 0, Image: 1, Width: 1, Height: 1, LinkedIndex: 2},
+		v2RawOwner(0, 2, 2, 1),
+		{Group: 0, Image: 3, Width: 1, Height: 1, PaletteIndex: 1, LinkedIndex: 1},
+	}
+
+	got := resolveAllV2(t, sprites, linkedV2Palettes())
+
+	if want := colorsOf(v2Bank1, 2, 1); !reflect.DeepEqual(got[[2]int{0, 3}].pixels, want) {
+		t.Errorf("sprite 3 = %v, want %v", got[[2]int{0, 3}].pixels, want)
+	}
+	if want := colorsOf(v2Bank0, 2, 1); !reflect.DeepEqual(got[[2]int{0, 1}].pixels, want) {
+		t.Errorf("sprite 1 = %v, want %v", got[[2]int{0, 1}].pixels, want)
+	}
+}
+
+func TestSerializeV2_LinkThatGoesNowhere_IsRefused(t *testing.T) {
+	cases := map[string][]V2WriteSprite{
+		"out of range":   {v2RawOwner(0, 0, 1), {Group: 0, Image: 1, LinkedIndex: 5}},
+		"to itself":      {v2RawOwner(0, 0, 1), {Group: 0, Image: 1, LinkedIndex: 1}},
+		"in a loop":      {{Group: 0, Image: 0, LinkedIndex: 1}, {Group: 0, Image: 1, LinkedIndex: 0}},
+		"into a loop":    {{Group: 0, Image: 0, LinkedIndex: 1}, {Group: 0, Image: 1, LinkedIndex: 0}, {Group: 0, Image: 2, LinkedIndex: 0}},
+		"negative index": {v2RawOwner(0, 0, 1), {Group: 0, Image: 1, LinkedIndex: -1}},
+		"a long loop":    {{Group: 0, Image: 0, LinkedIndex: 2}, v2RawOwner(0, 1, 1), {Group: 0, Image: 2, LinkedIndex: 3}, {Group: 0, Image: 3, LinkedIndex: 0}},
+	}
+	for name, sprites := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, sprites, linkedV2Palettes())
+			if err == nil || !strings.HasPrefix(err.Error(), "sff: v2: ") {
+				t.Fatalf("err = %v, want an \"sff: v2: \" error", err)
+			}
+		})
+	}
+}
+
+func TestSerializeV2_PaletteLinkedToALaterBank_IsWrittenAsACopyThatReadsBack(t *testing.T) {
+	banks := linkedV2Palettes()
+	palettes := []V2WritePalette{{Group: 1, Number: 1, ColorCount: 3, LinkedIndex: 1}, banks[1]}
+	sprites := []V2WriteSprite{v2RawOwner(0, 0, 2, 0)}
+
+	got := resolveAllV2(t, sprites, palettes)
+
+	if want := colorsOf(v2Bank1, 2, 0); !reflect.DeepEqual(got[[2]int{0, 0}].pixels, want) {
+		t.Errorf("pixels = %v, want bank 1's colors %v", got[[2]int{0, 0}].pixels, want)
+	}
+	if palettes[0].LinkedIndex != 1 || len(palettes[0].ColorData) != 0 {
+		t.Errorf("SerializeV2 modified its input: %+v", palettes[0])
+	}
+	var buf bytes.Buffer
+	if err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, sprites, palettes); err != nil {
+		t.Fatal(err)
+	}
+	table, err := ParseV2(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.Palettes[0].Length == 0 {
+		t.Error("the link to a later bank was written as a link, which Ikemen GO reads as its first palette")
+	}
+}
+
+func TestSerializeV2_PaletteLinkThatGoesNowhere_IsRefused(t *testing.T) {
+	banks := linkedV2Palettes()
+	cases := map[string][]V2WritePalette{
+		"out of range": {banks[0], {Group: 1, Number: 2, LinkedIndex: 9}},
+		"to itself":    {banks[0], {Group: 1, Number: 2, LinkedIndex: 1}},
+		"in a loop":    {{Group: 1, Number: 1, LinkedIndex: 1}, {Group: 1, Number: 2, LinkedIndex: 0}},
+	}
+	for name, palettes := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, []V2WriteSprite{v2RawOwner(0, 0, 1)}, palettes)
+			if err == nil || !strings.HasPrefix(err.Error(), "sff: v2: ") {
+				t.Fatalf("err = %v, want an \"sff: v2: \" error", err)
+			}
+		})
 	}
 }

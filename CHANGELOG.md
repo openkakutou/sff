@@ -4,6 +4,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Saving an SFF v2 sheet no longer makes a sprite disappear when it reuses the image of a later sprite: the image is copied, as is a colour palette in the same case. A reuse that never reaches an image is refused.
+
 ## [0.10.4] - 2026-12-22
 
 ### Fixed

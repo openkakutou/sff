@@ -75,6 +75,111 @@ type V2WritePalette struct {
 	LinkedIndex int
 }
 
+// v2RequestedSprite returns the sprite whose pixel data sprite k is meant to
+// draw: k itself, or the sprite its LinkedIndex chain reaches among sprites
+// without PixelData. It fails when a link is out of range, points at its own
+// sprite, or the chain never reaches pixel data (a cycle).
+func v2RequestedSprite(sprites []V2WriteSprite, k int) (V2WriteSprite, error) {
+	j := k
+	for range len(sprites) + 1 {
+		if len(sprites[j].PixelData) > 0 {
+			return sprites[j], nil
+		}
+		link := sprites[j].LinkedIndex
+		if link < 0 || link >= len(sprites) {
+			return V2WriteSprite{}, fmt.Errorf("sff: v2: sprite %d links to out-of-range index %d (have %d sprites)", j, link, len(sprites))
+		}
+		if link == j {
+			return V2WriteSprite{}, fmt.Errorf("sff: v2: sprite %d has no pixel data and links to itself", j)
+		}
+		j = link
+	}
+	return V2WriteSprite{}, fmt.Errorf("sff: v2: sprite %d has no pixel data and its link chain never reaches any", k)
+}
+
+// v2ReadableSpriteLinks returns a copy of sprites (input untouched, see the
+// aliasing contract in v2_edit.go) in which every sprite without PixelData
+// that Ikemen GO would not resolve to its link target carries a copy of the
+// pixel data instead, with its Format, ColorDepth, Width and Height and
+// LinkedIndex 0; key, axis and PaletteIndex are kept. Ikemen GO follows a
+// link only to an earlier sprite (image.go loadSff, commit 54d4148a), so a
+// link to a later sprite is the only link copied. Sprites are handled in
+// order, so a link to an earlier sprite that was itself copied is readable.
+// A sprite whose link v2RequestedSprite refuses is left as is and the first
+// such error is returned along with the slice, so a caller that must refuse
+// them (SerializeV2) can, and one that repairs the slice can go on.
+func v2ReadableSpriteLinks(sprites []V2WriteSprite) ([]V2WriteSprite, error) {
+	var firstErr error
+	out := make([]V2WriteSprite, len(sprites))
+	copy(out, sprites)
+	for i, s := range out {
+		if len(s.PixelData) > 0 {
+			continue
+		}
+		owner, err := v2RequestedSprite(out, i)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if s.LinkedIndex < i {
+			continue
+		}
+		s.PixelData, s.Format, s.ColorDepth = owner.PixelData, owner.Format, owner.ColorDepth
+		s.Width, s.Height, s.LinkedIndex = owner.Width, owner.Height, 0
+		out[i] = s
+	}
+	return out, firstErr
+}
+
+// v2RequestedPalette is v2RequestedSprite for palette banks.
+func v2RequestedPalette(palettes []V2WritePalette, k int) (V2WritePalette, error) {
+	j := k
+	for range len(palettes) + 1 {
+		if len(palettes[j].ColorData) > 0 {
+			return palettes[j], nil
+		}
+		link := palettes[j].LinkedIndex
+		if link < 0 || link >= len(palettes) {
+			return V2WritePalette{}, fmt.Errorf("sff: v2: palette %d links to out-of-range index %d (have %d palettes)", j, link, len(palettes))
+		}
+		if link == j {
+			return V2WritePalette{}, fmt.Errorf("sff: v2: palette %d has no color data and links to itself", j)
+		}
+		j = link
+	}
+	return V2WritePalette{}, fmt.Errorf("sff: v2: palette %d has no color data and its link chain never reaches any", k)
+}
+
+// v2ReadablePaletteLinks is v2ReadableSpriteLinks for palette banks: a link
+// to a later bank is written as a copy of its ColorData and ColorCount.
+// Ikemen GO's palette loader (image.go loadPalettes) reads a bank linked
+// forward as its first palette, not as the bank it names.
+func v2ReadablePaletteLinks(palettes []V2WritePalette) ([]V2WritePalette, error) {
+	var firstErr error
+	out := make([]V2WritePalette, len(palettes))
+	copy(out, palettes)
+	for i, p := range out {
+		if len(p.ColorData) > 0 {
+			continue
+		}
+		owner, err := v2RequestedPalette(out, i)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if p.LinkedIndex < i {
+			continue
+		}
+		p.ColorData, p.ColorCount, p.LinkedIndex = owner.ColorData, owner.ColorCount, 0
+		out[i] = p
+	}
+	return out, firstErr
+}
+
 // SerializeV2 writes a .sff v2 file to w: the v2HeaderSize-byte header
 // portion ParseV2 reads, followed by the sprite table, the palette table,
 // and finally a single data section holding every sprite's pixel data and
@@ -85,28 +190,19 @@ type V2WritePalette struct {
 // literal data section (the on-disk "translated" flag bit is always 0) and
 // only writes the v2HeaderSize header bytes ParseV2 itself understands —
 // see .vibe/decisions/007-sff-v2-serialize-shape-and-scope.md for why.
+//
+// A sprite or palette bank without data whose link Ikemen GO cannot follow
+// (a link to a later entry) is written as a copy of the data it asks for;
+// a link that is out of range, points at its own entry or never reaches
+// data is refused. See .vibe/decisions/026-v2-writer-copies-links-the-reader-cannot-follow.md.
 func SerializeV2(w io.Writer, version [4]byte, sprites []V2WriteSprite, palettes []V2WritePalette) error {
-	for i, s := range sprites {
-		if len(s.PixelData) > 0 {
-			continue
-		}
-		if s.LinkedIndex < 0 || s.LinkedIndex >= len(sprites) {
-			return fmt.Errorf("sff: v2: sprite %d links to out-of-range index %d (have %d sprites)", i, s.LinkedIndex, len(sprites))
-		}
-		if s.LinkedIndex == i {
-			return fmt.Errorf("sff: v2: sprite %d has no pixel data and links to itself", i)
-		}
+	sprites, err := v2ReadableSpriteLinks(sprites)
+	if err != nil {
+		return err
 	}
-	for i, p := range palettes {
-		if len(p.ColorData) > 0 {
-			continue
-		}
-		if p.LinkedIndex < 0 || p.LinkedIndex >= len(palettes) {
-			return fmt.Errorf("sff: v2: palette %d links to out-of-range index %d (have %d palettes)", i, p.LinkedIndex, len(palettes))
-		}
-		if p.LinkedIndex == i {
-			return fmt.Errorf("sff: v2: palette %d has no color data and links to itself", i)
-		}
+	palettes, err = v2ReadablePaletteLinks(palettes)
+	if err != nil {
+		return err
 	}
 
 	spriteTableOffset := uint32(v2HeaderSize)

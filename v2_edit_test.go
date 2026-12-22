@@ -2,6 +2,7 @@ package sff
 
 import (
 	"bytes"
+	"fmt"
 	"image/color"
 	"reflect"
 	"strings"
@@ -435,5 +436,144 @@ func TestRemoveV2_RealFixtures_SpriteAndUnusedPalette_RemainingSpritesMatchOrigi
 		if !reflect.DeepEqual(got[[2]int{c.group, c.image}], v2Rendered{px, w, h}) {
 			t.Errorf("%s sprite differs from the original file after edits", c.file)
 		}
+	}
+}
+
+// linkedEditSheet is a sheet of raw 3x1 sprites with links in both
+// directions, drawn with the two banks of linkedV2Palettes:
+//
+//	0 (0,0) owner    1 (0,1) -> 3 (forward)    2 (0,2) -> 0 (backward, bank 1)
+//	3 (0,3) owner    4 (0,4) -> 3 (backward)   5 (0,5) -> 1 (backward, to a forward link)
+//	6 (0,6) owner, linked to by nobody
+func linkedEditSheet() []V2WriteSprite {
+	return []V2WriteSprite{
+		v2RawOwner(0, 0, 0, 1, 2),
+		{Group: 0, Image: 1, Width: 3, Height: 1, AxisX: 1, LinkedIndex: 3},
+		{Group: 0, Image: 2, Width: 3, Height: 1, AxisX: 2, PaletteIndex: 1, LinkedIndex: 0},
+		v2RawOwner(0, 3, 2, 2, 1),
+		{Group: 0, Image: 4, Width: 3, Height: 1, AxisX: 4, PaletteIndex: 1, LinkedIndex: 3},
+		{Group: 0, Image: 5, Width: 3, Height: 1, AxisX: 5, LinkedIndex: 1},
+		v2RawOwner(0, 6, 1, 0, 1),
+	}
+}
+
+func TestRemoveV2Sprite_EveryOwnerAndLink_LeavesTheOtherSpritesReadingTheSame(t *testing.T) {
+	before := resolveAllV2(t, linkedEditSheet(), linkedV2Palettes())
+
+	for _, removed := range []int{0, 1, 2, 3, 4, 5, 6} {
+		t.Run(fmt.Sprintf("sprite %d", removed), func(t *testing.T) {
+			edited, err := RemoveV2Sprite(linkedEditSheet(), 0, removed)
+			if err != nil {
+				t.Fatalf("RemoveV2Sprite: %v", err)
+			}
+
+			after := resolveAllV2(t, edited, linkedV2Palettes())
+
+			if len(after) != len(before)-1 {
+				t.Fatalf("%d sprites left, want %d", len(after), len(before)-1)
+			}
+			for key, want := range before {
+				if key == [2]int{0, removed} {
+					continue
+				}
+				if !reflect.DeepEqual(after[key], want) {
+					t.Errorf("sprite %v reads %+v after the removal, want %+v", key, after[key], want)
+				}
+			}
+		})
+	}
+}
+
+func TestReplaceV2Sprite_EveryOwnerAndLink_ChangesOnlyItsOwnPixelsAndItsDependents(t *testing.T) {
+	before := resolveAllV2(t, linkedEditSheet(), linkedV2Palettes())
+	// Sprites drawing the replaced one's pixels before the edit, per replaced
+	// index: itself and every sprite whose link chain reaches it.
+	followers := map[int][]int{
+		0: {0, 2}, 1: {1, 5}, 2: {2}, 3: {3, 1, 4, 5}, 4: {4}, 5: {5}, 6: {6},
+	}
+	for replaced, dependents := range followers {
+		t.Run(fmt.Sprintf("sprite %d", replaced), func(t *testing.T) {
+			px := V2SpritePixels{Width: 3, Height: 1, Format: V2FormatRaw, ColorDepth: 8, PixelData: []byte{1, 1, 1}}
+			edited, err := ReplaceV2Sprite(linkedEditSheet(), 0, replaced, px)
+			if err != nil {
+				t.Fatalf("ReplaceV2Sprite: %v", err)
+			}
+
+			after := resolveAllV2(t, edited, linkedV2Palettes())
+
+			follows := map[int]bool{}
+			for _, d := range dependents {
+				follows[d] = true
+			}
+			for i := range linkedEditSheet() {
+				key := [2]int{0, i}
+				if !follows[i] {
+					if !reflect.DeepEqual(after[key], before[key]) {
+						t.Errorf("sprite %d reads %+v, want it unchanged %+v", i, after[key], before[key])
+					}
+					continue
+				}
+				bank := v2Bank0
+				if linkedEditSheet()[i].PaletteIndex == 1 {
+					bank = v2Bank1
+				}
+				if want := colorsOf(bank, 1, 1, 1); !reflect.DeepEqual(after[key].pixels, want) {
+					t.Errorf("sprite %d reads %v, want the new pixels %v with its own bank", i, after[key].pixels, want)
+				}
+				if after[key].axisX != before[key].axisX {
+					t.Errorf("sprite %d axis changed to %d", i, after[key].axisX)
+				}
+			}
+		})
+	}
+}
+
+func TestRemoveV2Palette_LinkedBanks_LeaveEverySpriteReadingTheSame(t *testing.T) {
+	banks := linkedV2Palettes()
+	// 0 own, unused   1 -> 0   2 -> 3 (forward), unused   3 own   4 -> 2
+	palettes := []V2WritePalette{
+		{Group: 1, Number: 1, ColorCount: 3, ColorData: banks[0].ColorData},
+		{Group: 1, Number: 2, ColorCount: 3, LinkedIndex: 0},
+		{Group: 1, Number: 3, ColorCount: 3, LinkedIndex: 3},
+		{Group: 1, Number: 4, ColorCount: 3, ColorData: banks[1].ColorData},
+		{Group: 1, Number: 5, ColorCount: 3, LinkedIndex: 2},
+	}
+	sprites := []V2WriteSprite{v2RawOwner(0, 0, 0, 1, 2), v2RawOwner(0, 1, 2, 1, 0), v2RawOwner(0, 2, 1, 1, 1)}
+	sprites[0].PaletteIndex, sprites[1].PaletteIndex, sprites[2].PaletteIndex = 1, 4, 3
+	before := resolveAllV2(t, sprites, palettes)
+
+	for _, number := range []int{1, 3} {
+		t.Run(fmt.Sprintf("bank (1, %d)", number), func(t *testing.T) {
+			p, s, err := RemoveV2Palette(palettes, sprites, 1, number)
+			if err != nil {
+				t.Fatalf("RemoveV2Palette: %v", err)
+			}
+
+			after := resolveAllV2(t, s, p)
+
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("sprites read %+v after the removal, want %+v", after, before)
+			}
+		})
+	}
+}
+
+func TestAddV2Sprite_LinkIntoALoop_IsRefused(t *testing.T) {
+	sprites := []V2WriteSprite{{Group: 0, Image: 0, LinkedIndex: 1}, {Group: 0, Image: 1, LinkedIndex: 0}}
+
+	_, err := AddV2Sprite(sprites, linkedV2Palettes(), V2WriteSprite{Group: 0, Image: 2, LinkedIndex: 0})
+
+	if err == nil || !strings.Contains(err.Error(), "never reaches") {
+		t.Fatalf("err = %v, want a refusal because the link never reaches pixel data", err)
+	}
+}
+
+func TestAddV2Palette_LinkIntoALoop_IsRefused(t *testing.T) {
+	palettes := []V2WritePalette{{Group: 1, Number: 1, LinkedIndex: 1}, {Group: 1, Number: 2, LinkedIndex: 0}}
+
+	_, err := AddV2Palette(palettes, V2WritePalette{Group: 1, Number: 3, LinkedIndex: 0})
+
+	if err == nil || !strings.Contains(err.Error(), "never reaches") {
+		t.Fatalf("err = %v, want a refusal because the link never reaches color data", err)
 	}
 }
