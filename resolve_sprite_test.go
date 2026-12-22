@@ -14,9 +14,12 @@ package sff
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -173,29 +176,168 @@ func TestResolveSpritePixels_MalformedFile(t *testing.T) {
 	}
 }
 
-// TestResolveSpritePixels_V2LinkedSpriteNotYetSupported documents and
-// verifies the deliberate scope cut: v2 sprites that share (rather than
-// own) their pixel data are not yet resolved by this function — no v2
-// linked-sprite decode path has been validated against real files anywhere
-// in this package yet (that is item 029's job, still open). Resolving one
-// must report a clear, distinct error instead of guessing at the linking
-// rule the way an unvalidated implementation risks.
-func TestResolveSpritePixels_V2LinkedSpriteNotYetSupported(t *testing.T) {
-	f := openTestdataFile(t, "v2-zero-length-copy.sff")
-	defer f.Close()
+// linkedV2Palettes are two banks of three colors each, hand-picked so a pixel
+// drawn with the wrong bank cannot be mistaken for the right one.
+func linkedV2Palettes() []V2WritePalette {
+	bank0 := []byte{10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255}
+	bank1 := []byte{110, 120, 130, 255, 140, 150, 160, 255, 170, 180, 190, 255}
+	return []V2WritePalette{
+		{Group: 1, Number: 1, ColorCount: 3, ColorData: bank0},
+		{Group: 1, Number: 2, ColorCount: 3, ColorData: bank1},
+	}
+}
 
-	table, err := ParseV2(f)
+// serializeLinkedV2 writes sprites and the two banks above as a v2.1 sheet.
+func serializeLinkedV2(t *testing.T, sprites []V2WriteSprite) *bytes.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := SerializeV2(&buf, [4]byte{0, 1, 0, 2}, sprites, linkedV2Palettes()); err != nil {
+		t.Fatalf("SerializeV2: %v", err)
+	}
+	return bytes.NewReader(buf.Bytes())
+}
+
+// linkedV2Owner is a 3x1 8-bit sprite (indices 2, 0, 1) drawn with bank 0.
+func linkedV2Owner() V2WriteSprite {
+	return V2WriteSprite{Group: 0, Image: 0, Width: 3, Height: 1, AxisX: 1, AxisY: 2, Format: V2FormatRaw, ColorDepth: 8, PixelData: []byte{2, 0, 1}}
+}
+
+func TestResolveSpritePixels_V2LinkedSprite_DrawsOwnersPixelsWithItsOwnPalette(t *testing.T) {
+	// The linked sprite declares a different size (1x1) than its owner (3x1):
+	// Ikemen GO gives it the owner's size (image.go shareCopy, commit 54d4148a).
+	linked := V2WriteSprite{Group: 0, Image: 1, Width: 1, Height: 1, AxisX: 9, AxisY: 9, Format: V2FormatRaw, ColorDepth: 8, PaletteIndex: 1, LinkedIndex: 0}
+	r := serializeLinkedV2(t, []V2WriteSprite{linkedV2Owner(), linked})
+
+	got, width, height, err := ResolveSpritePixels(r, 0, 1, nil)
 	if err != nil {
-		t.Fatalf("ParseV2: %v", err)
+		t.Fatalf("ResolveSpritePixels: %v", err)
 	}
-	target := table.Sprites[len(table.Sprites)-1]
-	if target.Length != 0 {
-		t.Fatalf("fixture assumption broken: expected the target sprite (group %d, image %d) to have zero-length (linked) pixel data", target.Group, target.Image)
+	if width != 3 || height != 1 {
+		t.Errorf("size = %dx%d, want the owner's 3x1", width, height)
 	}
+	want := []color.RGBA{{R: 170, G: 180, B: 190, A: 255}, {R: 110, G: 120, B: 130, A: 255}, {R: 140, G: 150, B: 160, A: 255}}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("pixel %d: got %v, want %v (bank 1)", i, got[i], w)
+		}
+	}
+}
 
-	_, _, _, err = ResolveSpritePixels(f, target.Group, target.Image, nil)
-	if err == nil {
-		t.Fatal("expected an error for a linked v2 sprite, got nil")
+func TestResolveSpritePixels_V2LinkedSprite_SharingThePaletteGivesTheOwnersPixels(t *testing.T) {
+	linked := V2WriteSprite{Group: 0, Image: 1, Width: 3, Height: 1, Format: V2FormatRaw, ColorDepth: 8, PaletteIndex: 0, LinkedIndex: 0}
+	r := serializeLinkedV2(t, []V2WriteSprite{linkedV2Owner(), linked})
+
+	got, _, _, err := ResolveSpritePixels(r, 0, 1, nil)
+	if err != nil {
+		t.Fatalf("ResolveSpritePixels: %v", err)
+	}
+	want := []color.RGBA{{R: 70, G: 80, B: 90, A: 255}, {R: 10, G: 20, B: 30, A: 255}, {R: 40, G: 50, B: 60, A: 255}}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("pixel %d: got %v, want %v (bank 0)", i, got[i], w)
+		}
+	}
+}
+
+func TestResolveSpritePixels_V2LinkedSprite_FollowsAChainOfLinks(t *testing.T) {
+	first := V2WriteSprite{Group: 0, Image: 1, PaletteIndex: 0, LinkedIndex: 0}
+	second := V2WriteSprite{Group: 0, Image: 2, PaletteIndex: 1, LinkedIndex: 1}
+	r := serializeLinkedV2(t, []V2WriteSprite{linkedV2Owner(), first, second})
+
+	got, width, height, err := ResolveSpritePixels(r, 0, 2, nil)
+	if err != nil {
+		t.Fatalf("ResolveSpritePixels: %v", err)
+	}
+	if width != 3 || height != 1 {
+		t.Errorf("size = %dx%d, want the owner's 3x1", width, height)
+	}
+	if want := (color.RGBA{R: 170, G: 180, B: 190, A: 255}); got[0] != want {
+		t.Errorf("pixel 0: got %v, want %v (bank 1)", got[0], want)
+	}
+}
+
+func TestResolveSpritePixels_V2LinkedSprite_OverrideReplacesItsPalette(t *testing.T) {
+	linked := V2WriteSprite{Group: 0, Image: 1, PaletteIndex: 1, LinkedIndex: 0}
+	r := serializeLinkedV2(t, []V2WriteSprite{linkedV2Owner(), linked})
+	var override Palette
+	override[0] = color.RGBA{R: 1, G: 2, B: 3, A: 255}
+	override[1] = color.RGBA{R: 4, G: 5, B: 6, A: 255}
+	override[2] = color.RGBA{R: 7, G: 8, B: 9, A: 255}
+
+	got, _, _, err := ResolveSpritePixels(r, 0, 1, &override)
+	if err != nil {
+		t.Fatalf("ResolveSpritePixels: %v", err)
+	}
+	if want := (color.RGBA{R: 7, G: 8, B: 9, A: 255}); got[0] != want {
+		t.Errorf("pixel 0: got %v, want %v (override)", got[0], want)
+	}
+}
+
+func TestResolveSpritePixels_V2LinkedTrueColorSprite_DrawsOwnersPixels(t *testing.T) {
+	img := &V2Image{Width: 2, Height: 1, BytesPerPixel: 4, Pixels: []byte{200, 100, 50, 255, 10, 20, 30, 128}}
+	encoded, err := EncodeV2Sprite(V2FormatPNG32, img)
+	if err != nil {
+		t.Fatalf("EncodeV2Sprite: %v", err)
+	}
+	owner := V2WriteSprite{Group: 0, Image: 0, Width: 2, Height: 1, Format: V2FormatPNG32, ColorDepth: 32, PixelData: encoded}
+	linked := V2WriteSprite{Group: 0, Image: 1, Width: 1, Height: 1, Format: V2FormatPNG32, ColorDepth: 32, PaletteIndex: 1, LinkedIndex: 0}
+	r := serializeLinkedV2(t, []V2WriteSprite{owner, linked})
+
+	got, width, height, err := ResolveSpritePixels(r, 0, 1, nil)
+	if err != nil {
+		t.Fatalf("ResolveSpritePixels: %v", err)
+	}
+	if width != 2 || height != 1 {
+		t.Errorf("size = %dx%d, want the owner's 2x1", width, height)
+	}
+	want := []color.RGBA{{R: 200, G: 100, B: 50, A: 255}, {R: 10, G: 20, B: 30, A: 128}}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("pixel %d: got %v, want %v", i, got[i], w)
+		}
+	}
+}
+
+func TestResolveSpritePixels_V2LinkedSprite_ALinkThatGoesNowhereIsAnError(t *testing.T) {
+	// SerializeV2 refuses such links, so each case patches the link field of
+	// sprite 1 (offset 12 of its 28-byte entry) after serializing a valid
+	// sheet of three sprites: an owner, then two sprites linked to the one
+	// before.
+	cases := []struct {
+		name  string
+		link  uint16
+		image int
+	}{
+		{"to itself", 1, 1},
+		{"to a later sprite", 2, 1},
+		{"past the end of the table", 7, 1},
+		{"through a sprite whose own link goes nowhere", 1, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sprites := []V2WriteSprite{
+				linkedV2Owner(),
+				{Group: 0, Image: 1, LinkedIndex: 0},
+				{Group: 0, Image: 2, LinkedIndex: 1},
+			}
+			r := serializeLinkedV2(t, sprites)
+			data, err := io.ReadAll(io.NewSectionReader(r, 0, r.Size()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			binary.LittleEndian.PutUint16(data[v2HeaderSize+v2SpriteEntrySize+12:], c.link)
+
+			_, _, _, err = ResolveSpritePixels(bytes.NewReader(data), 0, c.image, nil)
+			if err == nil {
+				t.Fatal("expected an error, got nil")
+			}
+			if strings.HasPrefix(err.Error(), "sprite not found") {
+				t.Errorf("a broken link must not read as a missing sprite: %v", err)
+			}
+			if strings.Contains(err.Error(), "not yet supported") {
+				t.Errorf("a broken link must be reported as such: %v", err)
+			}
+		})
 	}
 }
 

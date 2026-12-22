@@ -18,13 +18,6 @@ import (
 // (CI included) never depends on it.
 const sffCorpusDirEnv = "SFF_CORPUS_DIR"
 
-// v2LinkedSpriteGapName labels this package's one already-documented,
-// accepted v2 decode gap (see resolveSpritePixelsV2's own doc comment in
-// resolve_sprite.go): a v2 sprite that shares rather than owns its pixel
-// data has no validated decode path yet. scanFileSprites classifies a
-// zero-Length v2 entry as this gap rather than a failure needing triage.
-const v2LinkedSpriteGapName = "v2 linked/shared sprite pixel data"
-
 // spriteFailure is one sprite's decode failure, structured rather than
 // pre-formatted, so a caller (the corpus scan below) can classify it
 // against acceptedCorpusGaps by (group, image) before deciding whether it
@@ -46,39 +39,33 @@ func (f spriteFailure) String() string {
 // slow for a real file with thousands of sprites — this parses the table
 // exactly once and reuses it for every entry.
 //
-// total is every sprite declared in the file; knownGaps counts entries
-// that hit v2LinkedSpriteGapName; failures describes every other decode
-// error, one per sprite. The caller (a specific file's path is only
+// total is every sprite declared in the file; failures describes every
+// decode error, one per sprite. The caller (a specific file's path is only
 // meaningful to it) is responsible for turning a failure into a full
 // message.
-func scanFileSprites(f io.ReaderAt) (total int, knownGaps map[string]int, failures []spriteFailure, err error) {
+func scanFileSprites(f io.ReaderAt) (total int, failures []spriteFailure, err error) {
 	isV2, err := detectVersion(f)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, nil, err
 	}
-	knownGaps = make(map[string]int)
 
 	if isV2 {
 		table, err := ParseV2(f)
 		if err != nil {
-			return 0, nil, nil, err
+			return 0, nil, err
 		}
-		for _, e := range table.Sprites {
+		for i, e := range table.Sprites {
 			total++
-			if e.Length == 0 {
-				knownGaps[v2LinkedSpriteGapName]++
-				continue
-			}
-			if err := decodeV2SpriteEntry(table, f, e); err != nil {
+			if _, _, _, err := resolveV2Sprite(table, f, i, nil); err != nil {
 				failures = append(failures, spriteFailure{e.Group, e.Image, err})
 			}
 		}
-		return total, knownGaps, failures, nil
+		return total, failures, nil
 	}
 
 	table, err := ParseV1(f)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, nil, err
 	}
 	for i, e := range table.Sprites {
 		total++
@@ -94,40 +81,14 @@ func scanFileSprites(f io.ReaderAt) (total int, knownGaps map[string]int, failur
 			failures = append(failures, spriteFailure{e.Group, e.Image, fmt.Errorf("palette: %w", err)})
 		}
 	}
-	return total, knownGaps, failures, nil
-}
-
-// decodeV2SpriteEntry decodes one already-parsed v2 sprite table entry's
-// pixel data and, for an indexed (palette-based) format, resolves its
-// palette too — the same two steps resolveSpritePixelsV2 performs for a
-// single (group, image) lookup, applied directly to an entry from a table
-// already in hand instead of re-parsing to find it.
-func decodeV2SpriteEntry(table *V2SpriteTable, r io.ReaderAt, e V2SpriteEntry) error {
-	if err := checkSpriteDimensions(e.Width, e.Height); err != nil {
-		return err
-	}
-	raw := make([]byte, e.Length)
-	if _, err := r.ReadAt(raw, e.Offset); err != nil {
-		return fmt.Errorf("reading sprite pixel data: %w", err)
-	}
-	img, err := DecodeV2Sprite(e.Format, e.Width, e.Height, e.ColorDepth, raw)
-	if err != nil {
-		return fmt.Errorf("decoding sprite pixel data: %w", err)
-	}
-	if img.BytesPerPixel != 1 {
-		return nil // direct-color (PNG24/PNG32): no palette to resolve
-	}
-	if _, err := ResolveV2Palette(table, r, e.PaletteIndex, nil); err != nil {
-		return fmt.Errorf("resolving sprite palette: %w", err)
-	}
-	return nil
+	return total, failures, nil
 }
 
 func TestScanFileSprites_V1Fixture_DecodesEverySpriteWithNoFailures(t *testing.T) {
 	f := openTestdataFile(t, "v1-basic.sff")
 	defer f.Close()
 
-	total, knownGaps, failures, err := scanFileSprites(f)
+	total, failures, err := scanFileSprites(f)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -137,16 +98,13 @@ func TestScanFileSprites_V1Fixture_DecodesEverySpriteWithNoFailures(t *testing.T
 	if len(failures) != 0 {
 		t.Errorf("expected no decode failures, got %v", failures)
 	}
-	if len(knownGaps) != 0 {
-		t.Errorf("expected no known-gap entries for a v1 file (that gap is v2-only), got %v", knownGaps)
-	}
 }
 
-func TestScanFileSprites_V2LinkedSpriteFixture_ClassifiesItAsAKnownGap(t *testing.T) {
+func TestScanFileSprites_V2LinkedSpriteFixture_DecodesTheLinkedSpriteWithNoFailure(t *testing.T) {
 	f := openTestdataFile(t, "v2-zero-length-copy.sff")
 	defer f.Close()
 
-	total, knownGaps, failures, err := scanFileSprites(f)
+	total, failures, err := scanFileSprites(f)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -154,10 +112,7 @@ func TestScanFileSprites_V2LinkedSpriteFixture_ClassifiesItAsAKnownGap(t *testin
 		t.Fatal("expected at least one sprite to be scanned")
 	}
 	if len(failures) != 0 {
-		t.Errorf("expected the linked sprite to be classified as a known gap, not a failure, got %v", failures)
-	}
-	if knownGaps[v2LinkedSpriteGapName] != 1 {
-		t.Errorf("expected exactly 1 sprite classified under %q, got %d (all gaps: %v)", v2LinkedSpriteGapName, knownGaps[v2LinkedSpriteGapName], knownGaps)
+		t.Errorf("expected no decode failures, got %v", failures)
 	}
 }
 
@@ -172,7 +127,7 @@ func TestScanFileSprites_MalformedFile_ReturnsError(t *testing.T) {
 	// fallback rather than an error — so this fixture alone doesn't force
 	// the file-level error path. Use a corrupt/truncated reader instead to
 	// exercise it directly.
-	_, _, _, err := scanFileSprites(&truncatedReaderAt{})
+	_, _, err := scanFileSprites(&truncatedReaderAt{})
 	if err == nil {
 		t.Fatal("expected an error for a file whose table cannot even be parsed")
 	}
@@ -329,7 +284,7 @@ func TestCorpusCompat_RealSFFFiles_DecodeSuccessRate(t *testing.T) {
 			continue
 		}
 
-		n, fileGapCounts, fileFailures, err := scanFileSprites(f)
+		n, fileFailures, err := scanFileSprites(f)
 		f.Close()
 		if err != nil {
 			loadFailures = append(loadFailures, fmt.Sprintf("%s: %v", path, err))
@@ -337,10 +292,6 @@ func TestCorpusCompat_RealSFFFiles_DecodeSuccessRate(t *testing.T) {
 		}
 		totalSprites += n
 		gaps := 0
-		for gap, c := range fileGapCounts {
-			knownGapCounts[gap] += c
-			gaps += c
-		}
 
 		relPath, relErr := filepath.Rel(corpusDir, path)
 		if relErr != nil {

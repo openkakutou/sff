@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-22
+
+### Fixed
+- A sprite of an SFF v2 sheet that reuses another sprite's image is read, with its own colours, as in Ikemen GO: it used to give an error. 77 characters of the real collection have such sprites, 9,414 in all.
+
 ## [0.10.3] - 2026-12-10
 
 ### Fixed
@@ -104,7 +109,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.10.3...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.10.4...HEAD
+[0.10.4]: https://github.com/openkakutou/sff/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/openkakutou/sff/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/openkakutou/sff/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/openkakutou/sff/compare/v0.10.0...v0.10.1

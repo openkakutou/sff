@@ -33,13 +33,10 @@ const SpritePixelDimensionLimit = 4096
 // broken" without parsing the rest of the message. See
 // .vibe/decisions/013-wasm-sprite-pixel-resolution-batched-stateless-contract.md.
 //
-// A v2 sprite that shares (rather than owns) its pixel data is not yet
-// supported and returns a descriptive error: no v2 linked-sprite decode
-// path has been validated against real files anywhere in this package yet
-// (see .vibe/backlog/029-fixture-driven-v2-sprite-test-suite.md, still
-// open) — reporting a clear error here is preferred over guessing at the
-// linking rule the way v1's own rule needed correcting once real-file
-// testing (item 028) checked it.
+// A v2 sprite with no pixel data of its own is drawn with the pixels, size
+// and colour depth of the earlier sprite it links to (followed through
+// further links), with its own palette bank; a link that goes nowhere is an
+// error, not a missing sprite.
 func ResolveSpritePixels(r io.ReaderAt, group, image int, override *Palette) ([]color.RGBA, int, int, error) {
 	isV2, err := detectVersion(r)
 	if err != nil {
@@ -140,9 +137,18 @@ func resolveSpritePixelsV2(r io.ReaderAt, group, image int, override *Palette) (
 	if !ok {
 		return nil, 0, 0, fmt.Errorf("sprite not found: no sprite at group %d, image %d", group, image)
 	}
-	e := table.Sprites[i]
-	if e.Length == 0 {
-		return nil, 0, 0, fmt.Errorf("sff: sprite (group %d, image %d): linked/shared v2 sprite pixel data is not yet supported by ResolveSpritePixels", group, image)
+	return resolveV2Sprite(table, r, i, override)
+}
+
+// resolveV2Sprite resolves sprite i of table to its RGBA pixels. A sprite
+// with no pixel data of its own takes its owner's pixels, size and colour
+// depth but keeps its own palette bank, as Ikemen GO does (image.go
+// shareCopy, commit 54d4148a; the axis is never read here).
+func resolveV2Sprite(table *V2SpriteTable, r io.ReaderAt, i int, override *Palette) ([]color.RGBA, int, int, error) {
+	own := table.Sprites[i]
+	e, err := v2PixelOwner(table, i)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("sff: sprite (group %d, image %d): %w", own.Group, own.Image, err)
 	}
 	if err := checkSpriteDimensions(e.Width, e.Height); err != nil {
 		return nil, 0, 0, err
@@ -167,7 +173,7 @@ func resolveSpritePixelsV2(r io.ReaderAt, group, image int, override *Palette) (
 		return directColorPixelsToRGBA(img), img.Width, img.Height, nil
 	}
 
-	pal, err := ResolveV2Palette(table, r, e.PaletteIndex, override)
+	pal, err := ResolveV2Palette(table, r, own.PaletteIndex, override)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("sff: resolving sprite palette: %w", err)
 	}
@@ -175,6 +181,21 @@ func resolveSpritePixelsV2(r io.ReaderAt, group, image int, override *Palette) (
 	// Every indexed v2 format draws through the palette's own alpha, as
 	// Ikemen GO does; the SFF v2.0.0.0 alpha rule is already in pal.
 	return ResolvePixels(img.Pixels, pal, AlphaLiteral), img.Width, img.Height, nil
+}
+
+// v2PixelOwner is the entry holding the pixel data sprite i draws: itself
+// when it stores data, otherwise the owner of the sprite it links to. Ikemen
+// GO only follows a link to an earlier sprite (image.go loadSff); a link to
+// itself, to a later sprite or past the table goes nowhere and is an error.
+func v2PixelOwner(table *V2SpriteTable, i int) (V2SpriteEntry, error) {
+	for table.Sprites[i].Length == 0 {
+		link := table.Sprites[i].LinkedIndex
+		if link < 0 || link >= i {
+			return V2SpriteEntry{}, fmt.Errorf("v2 sprite %d has no pixel data and links to sprite %d, which is not an earlier sprite of the %d in the table", i, link, len(table.Sprites))
+		}
+		i = link
+	}
+	return table.Sprites[i], nil
 }
 
 // threePlanePixelsToRGBA converts a decoded 3-plane PCXImage into
