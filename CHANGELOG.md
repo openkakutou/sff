@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-23
+
+### Changed
+- True colour PNG sprites (formats 11 and 12) are decoded without one allocation per pixel: the 63 sprites of a real stage of 15 million pixels take 1.3 s instead of 2.4 s, with the same pixels.
+
 ## [0.11.0] - 2026-12-23
 
 ### Changed
@@ -120,7 +125,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/openkakutou/sff/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/openkakutou/sff/compare/v0.10.5...v0.11.0
 [0.10.5]: https://github.com/openkakutou/sff/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/openkakutou/sff/compare/v0.10.3...v0.10.4

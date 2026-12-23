@@ -478,15 +478,10 @@ func decodeV2PNG(format, width, height int, data []byte) (*V2Image, error) {
 		if !isOpaqueImage(img) {
 			return &V2Image{Width: width, Height: height, BytesPerPixel: 4, Pixels: straightRGBA(img, width, height)}, nil
 		}
+		rgba := straightRGBA(img, width, height)
 		pixels := make([]byte, width*height*3)
-		for y := 0; y < height; y++ {
-			for x := 0; x < width; x++ {
-				c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
-				i := (y*width + x) * 3
-				pixels[i] = c.R
-				pixels[i+1] = c.G
-				pixels[i+2] = c.B
-			}
+		for i := 0; i < width*height; i++ {
+			copy(pixels[i*3:i*3+3], rgba[i*4:])
 		}
 		return &V2Image{Width: width, Height: height, BytesPerPixel: 3, Pixels: pixels}, nil
 
@@ -503,8 +498,14 @@ func decodeV2PNG(format, width, height int, data []byte) (*V2Image, error) {
 // RGB as stored even where alpha is 0: this is what Ikemen GO keeps at
 // decode time.
 func straightRGBA(img image.Image, width, height int) []byte {
-	bounds := img.Bounds()
 	pixels := make([]byte, width*height*4)
+	if stored, stride, ok := storedStraightRGBA(img); ok {
+		for y := 0; y < height; y++ {
+			copy(pixels[y*width*4:(y+1)*width*4], stored[y*stride:])
+		}
+		return pixels
+	}
+	bounds := img.Bounds()
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
@@ -516,6 +517,20 @@ func straightRGBA(img image.Image, width, height int) []byte {
 		}
 	}
 	return pixels
+}
+
+// storedStraightRGBA returns the bytes img holds and their row stride when
+// they already are straight RGBA, which is so of the 8-bit true colour images
+// png.Decode returns. Reading those pixel by pixel allocates for each one.
+func storedStraightRGBA(img image.Image) ([]byte, int, bool) {
+	switch src := img.(type) {
+	case *image.NRGBA:
+		return src.Pix, src.Stride, true
+	case *image.RGBA:
+		// Premultiplied and straight are the same bytes when opaque.
+		return src.Pix, src.Stride, src.Opaque()
+	}
+	return nil, 0, false
 }
 
 // isOpaqueImage reports whether every pixel of img is fully opaque.
