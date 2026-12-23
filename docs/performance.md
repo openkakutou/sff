@@ -46,6 +46,14 @@ WASM time-to-first-sprite on real community character sheets:
 
 Native `Load` on the 146.4 MiB v1 sheet after the change: 1.57 s, 471 MB, 25403 allocs per call.
 
-## Remaining cost: v1 `Load` decodes every image
+## Change made: v1 `Load` reads sizes from the image headers
 
-A v1 sprite table carries no width/height, so `Load` fully decodes each pixel-owning sprite's PCX image only to read its size. Linked and zero-length sprites reuse their owner's dimensions instead of decoding it again (backlog item 014): a synthetic file of 1 real sprite plus 100000 zero-length sprites went from about 18.2 s to about 27 ms with `Load` itself, before and after the fix. The per-owner decode still dominates v1 load time (about 4–5 s in WASM on the real sheets above, versus about 0.2 s for a v2 sheet of similar size). Reading the size from the PCX header alone would remove most of it, but would also stop `Load` from reporting a sprite whose pixel data is corrupt. That trade-off is backlog item 015.
+A v1 sprite table carries no width/height. `Load` used to decode each pixel-owning sprite's image only to read its size; it now reads the image's 128-byte header (decision 027, backlog item 015). WASM build, Node, on real v1 sheets (2026-12-23):
+
+| Sheet | `load` before | `load` after | Time to first sprite, before | After |
+|---|---|---|---|---|
+| 107 MiB | 4727 ms | 234 ms | 4977 ms | 425 ms |
+| 147 MiB | 4011 ms | 209 ms | 4160 ms | 375 ms |
+| 237 MiB | 6390 ms | 249 ms | 6590 ms | 487 ms |
+
+Linked and zero-length sprites reuse their owner's dimensions (backlog item 014).

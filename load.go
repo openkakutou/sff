@@ -48,12 +48,13 @@ const signaturePeekSize = 16
 
 // Load reads a full MUGEN/Ikemen GO .sff file from r — version 1 or version
 // 2, auto-detected from the file's own signature and version bytes — and
-// assembles it into the shared read-path SpriteGroup model, decoding
-// whatever pixel data is needed to do so.
+// assembles it into the shared read-path SpriteGroup model. No image is
+// decoded: one that cannot be is reported when it is resolved
+// (.vibe/decisions/027-v1-load-reads-sizes-from-the-image-headers.md).
 //
 // v1's sprite table carries no width/height (see
 // .vibe/decisions/004-sff-v1-table-is-a-separate-low-level-type.md): Load
-// decodes each sprite's PCX pixel data to recover them, resolving a linked
+// reads them from each sprite's PCX header, resolving a linked
 // sprite (one with no pixel data of its own) to its link target first; a
 // self- or forward-reference falls back to the sprite's own data. v1's
 // table has no numeric palette reference, so Sprite.Palette numbers palette
@@ -92,7 +93,7 @@ func detectVersion(r io.ReaderAt) (isV2 bool, err error) {
 }
 
 // loadV1 assembles a v1 .sff file's sprite table into SpriteGroups,
-// decoding each sprite's PCX pixel data to recover its dimensions and
+// reading each sprite's dimensions from its PCX header and
 // numbering each sprite's palette by the same inheritance rule
 // ResolveV1Palette uses (see v1PaletteSource).
 func loadV1(r io.ReaderAt) ([]SpriteGroup, error) {
@@ -136,7 +137,7 @@ func loadV1(r io.ReaderAt) ([]SpriteGroup, error) {
 }
 
 // loadV1SpriteSize returns sprite i's dimensions and records its pixel owner
-// in pixelOwners. A sprite that owns its pixels decodes them; any other
+// in pixelOwners. A sprite that owns its pixels reads their header; any other
 // sprite shares its owner's image, whose dimensions are already in sprites.
 // This keeps Load linear however long a zero-length chain is.
 func loadV1SpriteSize(table *V1SpriteTable, r io.ReaderAt, i int, sprites []Sprite, pixelOwners []int) (int, int, error) {
@@ -148,11 +149,21 @@ func loadV1SpriteSize(table *V1SpriteTable, r io.ReaderAt, i int, sprites []Spri
 	if owner != i {
 		return sprites[owner].Width, sprites[owner].Height, nil
 	}
-	img, err := decodeV1Pixels(table, r, i)
+	length, header, err := v1ImageData(table, r, i)
 	if err != nil {
 		return 0, 0, err
 	}
-	return img.Width, img.Height, nil
+	if v1DeclaresNoRealImage(header) {
+		return 1, 1, nil
+	}
+	h, err := parsePCXHeader(header)
+	if err != nil {
+		return 0, 0, err
+	}
+	if length == pcxHeaderSize {
+		return 0, 0, errNoPCXData
+	}
+	return h.width, h.height, nil
 }
 
 // ResolveV1Pixels resolves sprite index i's actual decoded PCX pixel data —
@@ -236,54 +247,75 @@ func v1PixelOwner(table *V1SpriteTable, i int, pixelOwners []int) (int, error) {
 // decodeV1Pixels reads and decodes the PCX data owned by sprite i, which must
 // be an owner returned by v1PixelOwner.
 func decodeV1Pixels(table *V1SpriteTable, r io.ReaderAt, i int) (*PCXImage, error) {
-	e := table.Sprites[i]
-
-	// Own data: a sprite that owns its palette (SharedPalette == false)
-	// declares Length inclusive of its own trailing palette block — see
-	// ResolveV1Palette — so the real pixel-only byte count is shorter than
-	// Length by that fixed size.
-	//
-	// Exception: a 3-plane PCX carries no palette block, its stream fills
-	// the whole declared Length — see
-	// .vibe/decisions/022-pcx-3-plane-sprites-decode-to-direct-rgb.md. The
-	// plane count is only known once the data is read, so the whole declared
-	// span is read (once) and the trailing block is cut afterwards, only
-	// when the data is not 3-plane.
-	if err := checkDataLength("v1 sprite", int(e.Length)); err != nil {
+	length, header, err := v1ImageData(table, r, i)
+	if err != nil {
 		return nil, err
 	}
-	raw := make([]byte, e.Length)
-	if _, err := r.ReadAt(raw, e.Offset); err != nil {
-		// A SharedPalette sprite's declared Length can still, on some real
-		// files, overstate what's actually left in the file by exactly a
-		// palette block's worth of bytes — observed so far only on a
-		// file's last sprite that owns real pixel data (see backlog item
-		// 007's corpus scan). Retry once as if it were palette-block-
-		// inclusive before giving up. See
-		// .vibe/decisions/017-v1-last-shared-palette-sprite-trailing-block.md.
-		if e.SharedPalette && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
-			if shorter := int64(e.Length) - V1PaletteBlockSize; shorter >= 0 {
-				raw2 := make([]byte, shorter)
-				if _, err2 := r.ReadAt(raw2, e.Offset); err2 == nil {
-					raw = raw2
-					err = nil
-				}
-			}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("reading pixel data: %w", err)
-		}
-	}
-	if !e.SharedPalette && !isPCX3Plane(raw) {
-		if len(raw) < V1PaletteBlockSize {
-			return nil, fmt.Errorf("sprite %d: declared length %d is smaller than the %d-byte palette block it must contain", i, e.Length, V1PaletteBlockSize)
-		}
-		raw = raw[:len(raw)-V1PaletteBlockSize]
-	}
-	if w, h, ok := peekPCXDimensions(raw); ok && int64(w)*int64(h) >= v1MaxPixelCount {
+	if v1DeclaresNoRealImage(header) {
 		return &PCXImage{Width: 1, Height: 1, BytesPerPixel: 1, Pixels: []byte{0}}, nil
 	}
-	return DecodePCX(raw)
+	data := make([]byte, length)
+	if err := readFullAt(r, data, table.Sprites[i].Offset); err != nil {
+		return nil, fmt.Errorf("reading pixel data: %w", err)
+	}
+	return DecodePCX(data)
+}
+
+// v1DeclaresNoRealImage reports a header whose size is unusable metadata,
+// shown as one transparent pixel (see v1MaxPixelCount).
+func v1DeclaresNoRealImage(header []byte) bool {
+	w, h, ok := peekPCXDimensions(header)
+	return ok && int64(w)*int64(h) >= v1MaxPixelCount
+}
+
+// v1ImageData returns the length of the PCX data owned by sprite i, its
+// palette block left out, and the start of that data: its header, or all of
+// it when shorter. The rest is not read, only checked to be in the file.
+//
+// A sprite that owns its palette (SharedPalette == false) declares a Length
+// that includes its trailing palette block (see ResolveV1Palette). Exception: a
+// 3-plane PCX carries no palette block, its stream fills the whole declared
+// Length (.vibe/decisions/022-pcx-3-plane-sprites-decode-to-direct-rgb.md).
+func v1ImageData(table *V1SpriteTable, r io.ReaderAt, i int) (length int, header []byte, err error) {
+	e := table.Sprites[i]
+	if err := checkDataLength("v1 sprite", int(e.Length)); err != nil {
+		return 0, nil, err
+	}
+	length = int(e.Length)
+	err = readFullAt(r, make([]byte, 1), e.Offset+int64(length)-1)
+	// The Length of a SharedPalette sprite can overstate what is left in the
+	// file by exactly a palette block, seen on the last sprite of real files
+	// (.vibe/decisions/017-v1-last-shared-palette-sprite-trailing-block.md).
+	if errors.Is(err, io.EOF) && e.SharedPalette && length > V1PaletteBlockSize {
+		length -= V1PaletteBlockSize
+		err = readFullAt(r, make([]byte, 1), e.Offset+int64(length)-1)
+	}
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading pixel data: %w", err)
+	}
+
+	header = make([]byte, min(length, pcxHeaderSize))
+	if err := readFullAt(r, header, e.Offset); err != nil {
+		return 0, nil, fmt.Errorf("reading pixel data: %w", err)
+	}
+	if e.SharedPalette || isPCX3Plane(header) {
+		return length, header, nil
+	}
+	if length < V1PaletteBlockSize {
+		return 0, nil, fmt.Errorf("sprite %d: declared length %d is smaller than the %d-byte palette block it must contain", i, e.Length, V1PaletteBlockSize)
+	}
+	length -= V1PaletteBlockSize
+	return length, header[:min(length, len(header))], nil
+}
+
+// readFullAt fills p from offset off; a reader may report io.EOF with the
+// last bytes of its file, which is no error here.
+func readFullAt(r io.ReaderAt, p []byte, off int64) error {
+	n, err := r.ReadAt(p, off)
+	if n == len(p) {
+		return nil
+	}
+	return err
 }
 
 // loadV2 assembles a v2 .sff file's sprite table into SpriteGroups. Every

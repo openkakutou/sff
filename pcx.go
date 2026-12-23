@@ -41,6 +41,58 @@ type PCXImage struct {
 	Pixels []byte
 }
 
+// errNoPCXData is the error of a PCX image that stops at its header.
+var errNoPCXData = errors.New("sff: pcx: no RLE data")
+
+// pcxInfo is what a PCX header says of its image. bytesPerPixel is its color
+// plane count, 1 or 3.
+type pcxInfo struct {
+	width, height, bytesPerLine, bytesPerPixel int
+}
+
+// parsePCXHeader reads and checks the header data starts with; data may stop
+// there.
+func parsePCXHeader(data []byte) (pcxInfo, error) {
+	if len(data) < pcxHeaderSize {
+		return pcxInfo{}, fmt.Errorf("sff: pcx data too short for header: got %d bytes, need at least %d", len(data), pcxHeaderSize)
+	}
+	if encoding := data[2]; encoding != 1 {
+		return pcxInfo{}, fmt.Errorf("sff: pcx: unsupported encoding %d, only RLE (1) is supported", encoding)
+	}
+	if bpp := data[3]; bpp != 8 {
+		return pcxInfo{}, fmt.Errorf("sff: pcx: unsupported bits per pixel %d, only 8 is supported", bpp)
+	}
+	planes := int(data[pcxPlanesOffset])
+	if planes != 1 && planes != pcxRGBPlanes {
+		return pcxInfo{}, fmt.Errorf("sff: pcx: unsupported color plane count %d, only 1 or 3 is supported", planes)
+	}
+
+	xmin := int(binary.LittleEndian.Uint16(data[4:6]))
+	ymin := int(binary.LittleEndian.Uint16(data[6:8]))
+	xmax := int(binary.LittleEndian.Uint16(data[8:10]))
+	ymax := int(binary.LittleEndian.Uint16(data[10:12]))
+	if xmax < xmin || ymax < ymin {
+		return pcxInfo{}, fmt.Errorf("sff: pcx: invalid image bounds (xmin=%d, ymin=%d, xmax=%d, ymax=%d)", xmin, ymin, xmax, ymax)
+	}
+
+	h := pcxInfo{
+		width:         xmax - xmin + 1,
+		height:        ymax - ymin + 1,
+		bytesPerLine:  int(binary.LittleEndian.Uint16(data[66:68])),
+		bytesPerPixel: planes,
+	}
+	if h.bytesPerLine <= 0 {
+		return pcxInfo{}, errors.New("sff: pcx: invalid bytes-per-line value")
+	}
+	if h.bytesPerLine < h.width {
+		return pcxInfo{}, fmt.Errorf("sff: pcx: bytes-per-line %d is smaller than image width %d", h.bytesPerLine, h.width)
+	}
+	if err := checkSpriteDimensions(h.width, h.height); err != nil {
+		return pcxInfo{}, err
+	}
+	return h, nil
+}
+
 // DecodePCX decodes RLE-compressed, 8-bit indexed PCX image data — the
 // pixel encoding used by MUGEN/Ikemen GO .sff v1 sprites — into a pure
 // pixel buffer. It reads the standard 128-byte PCX header embedded in data
@@ -54,55 +106,19 @@ type PCXImage struct {
 // scanline is an R row, a G row, then a B row, each bytesPerLine long; an
 // RLE run may cross plane boundaries within a scanline.
 func DecodePCX(data []byte) (*PCXImage, error) {
-	if len(data) < pcxHeaderSize {
-		return nil, fmt.Errorf("sff: pcx data too short for header: got %d bytes, need at least %d", len(data), pcxHeaderSize)
-	}
-	header := data[:pcxHeaderSize]
-
-	encoding := header[2]
-	if encoding != 1 {
-		return nil, fmt.Errorf("sff: pcx: unsupported encoding %d, only RLE (1) is supported", encoding)
-	}
-
-	bpp := header[3]
-	if bpp != 8 {
-		return nil, fmt.Errorf("sff: pcx: unsupported bits per pixel %d, only 8 is supported", bpp)
-	}
-
-	bytesPerPixel := int(header[pcxPlanesOffset])
-	if bytesPerPixel != 1 && bytesPerPixel != pcxRGBPlanes {
-		return nil, fmt.Errorf("sff: pcx: unsupported color plane count %d, only 1 or 3 is supported", bytesPerPixel)
-	}
-
-	xmin := int(binary.LittleEndian.Uint16(header[4:6]))
-	ymin := int(binary.LittleEndian.Uint16(header[6:8]))
-	xmax := int(binary.LittleEndian.Uint16(header[8:10]))
-	ymax := int(binary.LittleEndian.Uint16(header[10:12]))
-	if xmax < xmin || ymax < ymin {
-		return nil, fmt.Errorf("sff: pcx: invalid image bounds (xmin=%d, ymin=%d, xmax=%d, ymax=%d)", xmin, ymin, xmax, ymax)
-	}
-
-	bytesPerLine := int(binary.LittleEndian.Uint16(header[66:68]))
-	if bytesPerLine <= 0 {
-		return nil, errors.New("sff: pcx: invalid bytes-per-line value")
-	}
-
-	width := xmax - xmin + 1
-	height := ymax - ymin + 1
-	if bytesPerLine < width {
-		return nil, fmt.Errorf("sff: pcx: bytes-per-line %d is smaller than image width %d", bytesPerLine, width)
-	}
-
-	if err := checkSpriteDimensions(width, height); err != nil {
+	h, err := parsePCXHeader(data)
+	if err != nil {
 		return nil, err
 	}
+	rle := data[pcxHeaderSize:]
+	if len(rle) == 0 {
+		return nil, errNoPCXData
+	}
+	width, height := h.width, h.height
+	bytesPerLine, bytesPerPixel := h.bytesPerLine, h.bytesPerPixel
 
 	lineLen := bytesPerLine * bytesPerPixel
 	pixels := make([]byte, width*height*bytesPerPixel)
-	rle := data[pcxHeaderSize:]
-	if len(rle) == 0 {
-		return nil, errors.New("sff: pcx: no RLE data")
-	}
 	// next is Ikemen GO's RlePcxDecode read (image.go:1067-1096): past the
 	// end of the data it reads the last byte again, so a truncated sprite
 	// still decodes (Yamcha's 4000,0).
