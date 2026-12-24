@@ -4,6 +4,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-24
+
+### Fixed
+- A PCX header whose bytes per line are far wider than its image is refused: 145 bytes declaring 3 x 25,602 pixels with 25,604 bytes per line took 5 s to decode (found by `FuzzDecodePCX`); the scanline bytes are now bounded by `MaxDataLength`.
+
+### Added
+- `FuzzDecodePalettes` (the `.act`, JASC, PNG and v1/v2 palette readers); the fuzz targets run for 20 s each on CI.
+
 ## [0.12.0] - 2026-12-24
 
 ### Fixed
@@ -138,7 +146,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/openkakutou/sff/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/openkakutou/sff/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/openkakutou/sff/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/openkakutou/sff/compare/v0.10.5...v0.11.0

@@ -41,6 +41,14 @@ jobs:
       - name: Test
         run: go test ./...
 
+      # A short run of each reader's fuzz target: a crash or a hang fails the build, and the input that
+      # found it is kept in testdata/fuzz.
+      - name: Fuzz the readers
+        run: |
+          for target in FuzzParseV1 FuzzParseV2 FuzzLoad FuzzDecodePCX FuzzDecodeV2Sprite FuzzDecodePalettes; do
+            go test . -run '^$' -fuzz "^${target}\$" -fuzztime 20s
+          done
+
       - name: Build for WebAssembly
         run: GOOS=js GOARCH=wasm go build ./...
 

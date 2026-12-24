@@ -90,6 +90,11 @@ func parsePCXHeader(data []byte) (pcxInfo, error) {
 	if err := checkSpriteDimensions(h.width, h.height); err != nil {
 		return pcxInfo{}, err
 	}
+	// The decoder reads bytesPerLine bytes of each scanline, not only the width: a header with a
+	// 3-pixel width and 25,604 bytes per line would take 655 million steps (5 s) from 145 bytes.
+	if err := checkDataLength("pcx scanlines", h.bytesPerLine*h.bytesPerPixel*h.height); err != nil {
+		return pcxInfo{}, err
+	}
 	return h, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 )
 
 // buildPCXHeader assembles a 128-byte PCX header with the given fields; the
@@ -300,5 +301,24 @@ func TestDecodePCX_SinglePlane_ReportsOneBytePerPixel(t *testing.T) {
 	}
 	if img.BytesPerPixel != 1 {
 		t.Fatalf("got BytesPerPixel=%d, want 1", img.BytesPerPixel)
+	}
+}
+
+// A header whose bytes per line is far wider than the image would make the decoder read
+// 655 million bytes from 145 (found by FuzzDecodePCX, 5 s per call): it is refused.
+func TestDecodePCX_BytesPerLineFarWiderThanTheImage_IsRefusedQuickly(t *testing.T) {
+	data := make([]byte, pcxHeaderSize+8)
+	data[0], data[1], data[2], data[3] = 0x0A, 5, 1, 8
+	binary.LittleEndian.PutUint16(data[8:], 2)      // xmax: width 3
+	binary.LittleEndian.PutUint16(data[10:], 25601) // ymax: height 25602
+	data[pcxPlanesOffset] = 1
+	binary.LittleEndian.PutUint16(data[66:], 25604) // bytes per line
+	start := time.Now()
+	_, err := DecodePCX(data)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("took %v", took)
 	}
 }
