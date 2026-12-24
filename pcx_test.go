@@ -322,3 +322,21 @@ func TestDecodePCX_BytesPerLineFarWiderThanTheImage_IsRefusedQuickly(t *testing.
 		t.Errorf("took %v", took)
 	}
 }
+
+// 142 bytes that declare 3 x 769 pixels with 59,652 bytes per line: 46 MB of scanlines to read, 2 s (found by
+// a 10 minute run of FuzzDecodePCX).
+func TestDecodePCX_ScanlinesFarBeyondWhatTheDataCanHold_AreRefusedQuickly(t *testing.T) {
+	data := make([]byte, pcxHeaderSize+14)
+	data[0], data[1], data[2], data[3] = 0x0A, 5, 1, 8
+	binary.LittleEndian.PutUint16(data[8:], 2)    // width 3
+	binary.LittleEndian.PutUint16(data[10:], 768) // height 769
+	data[pcxPlanesOffset] = 1
+	binary.LittleEndian.PutUint16(data[66:], 59652) // bytes per line
+	start := time.Now()
+	if _, err := DecodePCX(data); err == nil {
+		t.Fatal("want an error")
+	}
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("took %v", took)
+	}
+}

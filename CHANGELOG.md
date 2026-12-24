@@ -4,6 +4,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-24
+
+### Fixed
+- A PCX that asks for far more scanline bytes than its data can hold (more than 32 times the data plus 64 KiB) is refused at once: 142 bytes declaring 3 x 769 pixels with 59,652 bytes per line took 2 s to decode (found by a 10 minute run of `FuzzDecodePCX`, after v0.12.1's bound on the scanline bytes alone). The 562 sheets of the collection read the same (see the corpus test).
+
+### Changed
+- `TestCorpus_ReadersAgreeWithIkemenGO` reads a sheet of a folder named `chars` as a character's, which is what Ikemen GO does with its first sprite (`image.go:1860`); with `SFF_CORPUS_DIR` set to that folder four sheets (Kobun, Aquaman, Green Arrow, Sonic) were read as stage sheets and reported a difference that was the test's. The 562 sheets agree, and the one sheet nobody can load (`Scarlet Witch/Template.sff`: Ikemen GO panics with "failed to preload ... Template.sff EOF") is named in the test.
+
 ## [0.12.1] - 2026-12-24
 
 ### Fixed
@@ -146,7 +154,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/openkakutou/sff/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/openkakutou/sff/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/openkakutou/sff/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/openkakutou/sff/compare/v0.11.0...v0.11.1

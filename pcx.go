@@ -98,6 +98,9 @@ func parsePCXHeader(data []byte) (pcxInfo, error) {
 	return h, nil
 }
 
+// pcxRepeatedTailAllowance is how many scanline bytes past 32 times the data DecodePCX still decodes.
+const pcxRepeatedTailAllowance = 1 << 16
+
 // DecodePCX decodes RLE-compressed, 8-bit indexed PCX image data — the
 // pixel encoding used by MUGEN/Ikemen GO .sff v1 sprites — into a pure
 // pixel buffer. It reads the standard 128-byte PCX header embedded in data
@@ -123,6 +126,12 @@ func DecodePCX(data []byte) (*PCXImage, error) {
 	bytesPerLine, bytesPerPixel := h.bytesPerLine, h.bytesPerPixel
 
 	lineLen := bytesPerLine * bytesPerPixel
+	// An RLE run gives at most 63 bytes for 2, so the scanlines cannot be more than 32 times the data plus
+	// what a sprite cut a little short repeats (Ikemen GO reads the last byte again past the end): a header that
+	// asks for 46 MB of scanlines from 142 bytes takes seconds to decode and holds nothing.
+	if lineLen*height > 32*len(rle)+pcxRepeatedTailAllowance {
+		return nil, fmt.Errorf("sff: pcx: %d scanline bytes from %d bytes of data", lineLen*height, len(rle))
+	}
 	pixels := make([]byte, width*height*bytesPerPixel)
 	// next is Ikemen GO's RlePcxDecode read (image.go:1067-1096): past the
 	// end of the data it reads the last byte again, so a truncated sprite

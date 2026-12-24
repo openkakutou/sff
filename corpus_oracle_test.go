@@ -62,7 +62,8 @@ func TestCorpus_ReadersAgreeWithIkemenGO(t *testing.T) {
 		name := strings.TrimPrefix(paths[p], dir+"/")
 		sheets++
 		// a stage, a lifebar, a motif or a font is not a character: its first sprite is read like any other
-		oracleSheetIsCharacter = strings.HasPrefix(name, "chars/")
+		// (the directory given may be the "chars" folder itself, as for the character measures)
+		oracleSheetIsCharacter = strings.HasPrefix(name, "chars/") || filepath.Base(dir) == "chars"
 		oracle := readIkemenSheet(data)
 		if oracle.err != nil {
 			notLoaded++
@@ -86,6 +87,13 @@ func TestCorpus_ReadersAgreeWithIkemenGO(t *testing.T) {
 	}
 	t.Logf("%d sheets (%d v1, %d v2), %d sprites compared, %d 3-plane sprites left out (decision 022 draws them in colour, Ikemen GO garbled)", sheets, v1Sheets, v2Sheets, sprites, threePlane)
 	t.Logf("%d sheets the oracle cannot load: %s", notLoaded, strings.Join(notLoadedNames, "; "))
+	// Ikemen GO cannot load this sheet either (sprite 0 of group 9000 reads a palette past the end of the
+	// file, loadSff fails), so it is named here and nothing else may be unreadable.
+	for _, name := range notLoadedNames {
+		if !strings.HasSuffix(strings.SplitN(name, ": ", 2)[0], "Scarlet Witch/Template.sff") {
+			t.Errorf("the oracle cannot load %s", name)
+		}
+	}
 	t.Logf("%d sheets with a sprite that differs from the oracle", len(differing))
 	for _, d := range differing {
 		t.Errorf("differs: %s", d)
