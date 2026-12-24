@@ -62,6 +62,9 @@ type V1SpriteEntry struct {
 	// SharedPalette is true when this sprite reuses the previous
 	// sprite's palette instead of carrying its own.
 	SharedPalette bool
+	// Next is the file offset of the next sprite's subheader, 0 for the last
+	// one. Ikemen GO ends a sprite's bytes there, not at Offset+Length.
+	Next int64
 }
 
 // V1SpriteTable is a parsed .sff v1 file header plus its sprite index
@@ -69,6 +72,48 @@ type V1SpriteEntry struct {
 type V1SpriteTable struct {
 	Header  V1Header
 	Sprites []V1SpriteEntry
+}
+
+// PaletteOwner returns the index of the sprite whose own palette block sprite i
+// is drawn with, as Ikemen GO resolves it (decision 028): a sprite that shares
+// its palette has the palette of the last sprite with bytes before it, a
+// sprite without bytes that of the sprite its link names. Sprites with the
+// same owner share one palette, and a palette file recolours the sprites whose
+// owner is the first sprite with bytes. -1 when sprite i draws with none (a
+// sprite without bytes whose link is not an earlier sprite) or i is out of range.
+func (t *V1SpriteTable) PaletteOwner(i int) int {
+	if i < 0 || i >= len(t.Sprites) {
+		return -1
+	}
+	return v1PaletteSource(t, i)
+}
+
+// RecolouredByPaletteFile tells whether sprite i is drawn with a palette that a
+// palette (.act) file replaces in Ikemen GO: the palette of the first sprite
+// with bytes (palette number 0), and the palettes sprites (0,0) and (9000,0) use
+// (char.go, RemapPal: "remapping 1,1 should also remap whatever palettes
+// sprites 0,0 and 9000,0 use"). A sprite that owns another palette block, or
+// shares that of such a sprite without being (0,0) or (9000,0) itself, is not.
+func (t *V1SpriteTable) RecolouredByPaletteFile(i int) bool {
+	owner := t.PaletteOwner(i)
+	if owner < 0 {
+		return false
+	}
+	if owner == v1FirstWithBytes(t) {
+		return true
+	}
+	for _, key := range [][2]int{{0, 0}, {9000, 0}} {
+		if j, ok := t.Index(key[0], key[1]); ok && t.PaletteOwner(j) == owner {
+			return true
+		}
+	}
+	return false
+}
+
+// FirstSpriteWithBytes returns the index of the first sprite that has bytes,
+// -1 when none: the palette of that sprite is the one a palette file replaces.
+func (t *V1SpriteTable) FirstSpriteWithBytes() int {
+	return v1FirstWithBytes(t)
 }
 
 // Offset resolves the (group, image) pair to the absolute file offset of
@@ -147,6 +192,7 @@ func ParseV1(r io.ReaderAt) (*V1SpriteTable, error) {
 			Image:         int(binary.LittleEndian.Uint16(sub[14:16])),
 			LinkedIndex:   int(binary.LittleEndian.Uint16(sub[16:18])),
 			SharedPalette: sub[18] != 0,
+			Next:          int64(binary.LittleEndian.Uint32(sub[0:4])),
 		}
 		table.Sprites = append(table.Sprites, entry)
 

@@ -70,7 +70,11 @@ func TestEncodePCX_MixedRunsAndLiterals_ProducesExpectedHeaderAndData(t *testing
 		0xC0 | 1, 7,
 		0xC0 | 1, 8,
 	}
-	got := data[pcxHeaderSize:]
+	// the stream ends with the 0x0C palette marker
+	got := data[pcxHeaderSize : len(data)-1]
+	if data[len(data)-1] != 0x0C {
+		t.Fatalf("last byte = %#x, want the 0x0C marker", data[len(data)-1])
+	}
 	if !bytesEqual(got, wantScanlines) {
 		t.Fatalf("got scanline bytes %v, want %v", got, wantScanlines)
 	}
@@ -91,7 +95,7 @@ func TestEncodePCX_RunLongerThan63_SplitsAcrossTwoRunUnits(t *testing.T) {
 	}
 
 	want := []byte{0xC0 | 63, 9, 0xC0 | 7, 9}
-	got := data[pcxHeaderSize:]
+	got := data[pcxHeaderSize : len(data)-1] // the 0x0C marker ends the stream
 	if !bytesEqual(got, want) {
 		t.Fatalf("got scanline bytes %v, want %v", got, want)
 	}
@@ -114,7 +118,7 @@ func TestEncodePCX_SinglePixelImage_PadsOddWidthToEvenBytesPerLine(t *testing.T)
 	}
 
 	want := []byte{0xC0 | 1, 42, 0xC0 | 1, 0}
-	got := data[pcxHeaderSize:]
+	got := data[pcxHeaderSize : len(data)-1] // the 0x0C marker ends the stream
 	if !bytesEqual(got, want) {
 		t.Fatalf("got scanline bytes %v, want %v", got, want)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 )
 
 // V2WriteSprite describes one sprite to serialize into a .sff v2 file via
@@ -196,6 +197,9 @@ func v2ReadablePaletteLinks(palettes []V2WritePalette) ([]V2WritePalette, error)
 // a link that is out of range, points at its own entry or never reaches
 // data is refused. See .vibe/decisions/026-v2-writer-copies-links-the-reader-cannot-follow.md.
 func SerializeV2(w io.Writer, version [4]byte, sprites []V2WriteSprite, palettes []V2WritePalette) error {
+	if err := checkV2Write(sprites, palettes); err != nil {
+		return err
+	}
 	sprites, err := v2ReadableSpriteLinks(sprites)
 	if err != nil {
 		return err
@@ -319,4 +323,38 @@ func writeV2PaletteEntry(w io.Writer, p V2WritePalette, ofs uint32) error {
 
 	_, err := w.Write(entry)
 	return err
+}
+
+// checkV2Write refuses what the 16 and 32 bits of the format cannot hold,
+// naming the sprite or the bank, instead of writing a wrapped value.
+func checkV2Write(sprites []V2WriteSprite, palettes []V2WritePalette) error {
+	fits16 := func(n int) bool { return n >= 0 && n <= math.MaxUint16 }
+	size := int64(v2HeaderSize) + int64(len(sprites))*v2SpriteEntrySize + int64(len(palettes))*v2PaletteEntrySize
+	for i, s := range sprites {
+		name := fmt.Sprintf("sprite %d (group %d, image %d)", i, s.Group, s.Image)
+		if !fits16(s.Group) || !fits16(s.Image) || !fits16(s.Width) || !fits16(s.Height) || s.PaletteIndex < -1 || s.PaletteIndex > math.MaxUint16 {
+			return fmt.Errorf("sff: v2: %s: group, image and size must be between 0 and %d and the palette index between -1 (none) and %d", name, math.MaxUint16, math.MaxUint16)
+		}
+		if s.AxisX < math.MinInt16 || s.AxisX > math.MaxInt16 || s.AxisY < math.MinInt16 || s.AxisY > math.MaxInt16 {
+			return fmt.Errorf("sff: v2: %s: axis (%d, %d) does not fit 16 bits", name, s.AxisX, s.AxisY)
+		}
+		if len(s.PixelData) == 0 && !fits16(s.LinkedIndex) {
+			return fmt.Errorf("sff: v2: %s: link %d does not fit 16 bits", name, s.LinkedIndex)
+		}
+		size += int64(len(s.PixelData))
+	}
+	for i, p := range palettes {
+		name := fmt.Sprintf("palette %d (group %d, number %d)", i, p.Group, p.Number)
+		if !fits16(p.Group) || !fits16(p.Number) || !fits16(p.ColorCount) {
+			return fmt.Errorf("sff: v2: %s: group, number and color count must be between 0 and %d", name, math.MaxUint16)
+		}
+		if len(p.ColorData) == 0 && !fits16(p.LinkedIndex) {
+			return fmt.Errorf("sff: v2: %s: link %d does not fit 16 bits", name, p.LinkedIndex)
+		}
+		size += int64(len(p.ColorData))
+	}
+	if size > math.MaxUint32 {
+		return fmt.Errorf("sff: v2: the file is %d bytes, larger than the 4 GiB its 32-bit offsets address", size)
+	}
+	return nil
 }

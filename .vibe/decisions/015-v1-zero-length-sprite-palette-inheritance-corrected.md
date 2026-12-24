@@ -2,6 +2,8 @@
 date: 2026-08-23
 status: accepted
 ---
+**Superseded in part by decision 028** (a zero-length sprite takes the palette of the sprite its link names, not the one before it; a first sprite marked shared reads the bytes before its own end instead of getting an empty palette).
+
 # v1 palette inheritance: two gaps closed by real-file corpus testing
 
 **Context:** Backlog item 005's real-file corpus scan (562 real character `.sff` files) found `ResolveV1Palette` failing on two distinct, real shapes decision `011`'s documented rule didn't account for — both errors of the same form ("declared length N is smaller than the 768-byte palette block it must contain"), but with different root causes:

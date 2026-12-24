@@ -294,8 +294,8 @@ func TestSerializeV1_EmptyNonSharedSpriteWithBackwardLink_IsWrittenWithoutCopy(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := table.Sprites[2].Length; got != V1PaletteBlockSize {
-		t.Errorf("sprite 2 Length = %d, want %d (palette block only)", got, V1PaletteBlockSize)
+	if got := table.Sprites[2].Length; got != 0 {
+		t.Errorf("sprite 2 Length = %d, want 0 (a linked sprite has no bytes, so no palette block)", got)
 	}
 	if got := readBackV1Pixels(t, sprites, 2); !bytes.Equal(got, []byte{7, 8}) {
 		t.Errorf("pixels = %v, want [7 8]", got)
@@ -370,7 +370,7 @@ func TestSerializeV1_TwoHopEmptyChain_ReadsBackFinalTargetPixels(t *testing.T) {
 	}
 }
 
-func TestSerializeV1_EmptySharedOriginSpriteAfterOtherPalette_KeepsPreviousEntryPalette(t *testing.T) {
+func TestSerializeV1_EmptySharedOriginSpriteAfterOtherPalette_DrawsThePaletteOfItsLink(t *testing.T) {
 	palA := make([]byte, V1PaletteBlockSize)
 	palA[3], palA[4], palA[5] = 1, 2, 3
 	palB := make([]byte, V1PaletteBlockSize)
@@ -378,8 +378,8 @@ func TestSerializeV1_EmptySharedOriginSpriteAfterOtherPalette_KeepsPreviousEntry
 	sprites := []V1WriteSprite{
 		{Group: 0, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: palA},
 		{Group: 1, Image: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{2}}), Palette: palB},
-		// Once it carries pixels, a shared (0,0) sprite would take sprite
-		// 0's palette; as a Length 0 sprite it read the previous entry's (B).
+		// A Length 0 sprite draws the palette of the sprite its link names
+		// (shareCopy in Ikemen GO), here sprite 0's (A), not the one before it.
 		{Group: 0, Image: 0, SharedPalette: true, LinkedIndex: 0},
 	}
 	var buf bytes.Buffer
@@ -394,8 +394,8 @@ func TestSerializeV1_EmptySharedOriginSpriteAfterOtherPalette_KeepsPreviousEntry
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p[1].R != 40 || p[1].G != 50 || p[1].B != 60 {
-		t.Errorf("palette color 1 = %+v, want (40,50,60)", p[1])
+	if p[1].R != 1 || p[1].G != 2 || p[1].B != 3 {
+		t.Errorf("palette color 1 = %+v, want (1,2,3)", p[1])
 	}
 	if got := readBackV1Pixels(t, sprites, 2); !bytes.Equal(got, []byte{1}) {
 		t.Errorf("pixels = %v, want [1]", got)

@@ -316,7 +316,7 @@ func TestRemoveV1Sprite_OwnerWithLinkChain_FirstDependentInheritsAndOthersRelink
 	assertRenderedLike(t, renderV1(t, out), want, [2]int{5, 0})
 }
 
-func TestRemoveV1Sprite_MiddleOfChain_DependentRelinksToOwner(t *testing.T) {
+func TestRemoveV1Sprite_MiddleOfChain_DependentKeepsItsPicture(t *testing.T) {
 	sheet := v1EditSheet(t)
 	want := renderV1(t, sheet)
 
@@ -324,8 +324,8 @@ func TestRemoveV1Sprite_MiddleOfChain_DependentRelinksToOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) != 6 || out[5].Image != 8 || out[5].LinkedIndex != 2 {
-		t.Fatalf("(7,8) should link to index 2, got %d sprites, %+v", len(out), out[len(out)-1])
+	if len(out) != 6 || out[5].Image != 8 {
+		t.Fatalf("(7,8) should be the last of 6 sprites, got %d sprites, %+v", len(out), out[len(out)-1])
 	}
 	assertRenderedLike(t, renderV1(t, out), want, [2]int{7, 7})
 }
@@ -440,18 +440,6 @@ func TestRemoveV1Sprite_OutOfRangeLinkedSprite_StaysRefused(t *testing.T) {
 	}
 }
 
-func TestRemoveV1Sprite_UnresolvableRemovedSpriteWithExplicitDependent_ReturnsError(t *testing.T) {
-	sheet := []V1WriteSprite{
-		{Group: 0, PixelData: mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{1}}), Palette: v1TestPalette()},
-		{Group: 1, Palette: v1TestPalette(), LinkedIndex: 2}, // 1 -> 2 -> 1: never resolves
-		{Group: 2, Palette: v1TestPalette(), LinkedIndex: 1},
-	}
-	_, err := RemoveV1Sprite(sheet, 1, 0)
-	if err == nil || !strings.Contains(err.Error(), "does not resolve") {
-		t.Fatalf("err = %v, want a \"does not resolve\" error", err)
-	}
-}
-
 // TestRemoveV1Sprite_RealFixture_RemainingSpriteMatchesOriginalFile pins the end-to-end
 // property on an unmodified file: removing the trailing sprite of a real
 // fixture and re-serializing keeps the remaining one pixel-identical to the
@@ -492,9 +480,9 @@ func TestRemoveV1Sprite_ZeroLengthCopyAfterRemovedSprite_StillSerializes(t *test
 		wantLink   int
 	}{
 		// The previous entry already resolves to the link target: stays a zero-length copy.
-		{"link becomes self-referencing", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 1}}, 0, 0},
-		// The previous entry has other pixels than the link target: written as a copy.
-		{"link becomes out of range", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 3}, own(3)}, len(own(3).PixelData), 0},
+		{"link becomes the sprite before it", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 1}}, 0, 0},
+		// The link to a later sprite is made a copy of what it asked for.
+		{"link to a later sprite", []V1WriteSprite{own(0), own(1), {Group: 2, SharedPalette: true, LinkedIndex: 3}, own(3)}, len(own(3).PixelData), 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

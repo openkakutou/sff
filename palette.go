@@ -144,53 +144,23 @@ func ResolveV1Palette(table *V1SpriteTable, r io.ReaderAt, i int, override *Pale
 	return resolveV1Palette(table, r, i)
 }
 
-// v1PaletteSource returns the index of the entry whose palette entry i uses
-// (i itself if it owns its block), per ResolveV1Palette's rule. Shared by
-// resolveV1Palette and loadV1.
-func v1PaletteSource(table *V1SpriteTable, i int) int {
-	e := table.Sprites[i]
-	if i == 0 {
-		return 0
-	}
-	if e.Length == 0 {
-		return i - 1
-	}
-	if e.SharedPalette {
-		if e.Group == 0 && e.Image == 0 {
-			return 0
-		}
-		return i - 1
-	}
-	return i
-}
-
 func resolveV1Palette(table *V1SpriteTable, r io.ReaderAt, i int) (Palette, error) {
-	for {
-		src := v1PaletteSource(table, i)
-		if src == i {
-			break
-		}
-		i = src
+	src := v1PaletteSource(table, i)
+	if src < 0 {
+		return Palette{}, fmt.Errorf("sff: v1 palette: sprite %d links to no earlier sprite and has no palette", i)
 	}
-	e := table.Sprites[i]
-
-	if int64(e.Length) < V1PaletteBlockSize {
-		if e.SharedPalette {
-			// SharedPalette true means this sprite claims to inherit an
-			// already-resolved palette rather than decode its own — with no
-			// earlier sprite left to inherit from (i == 0, the only way
-			// execution reaches here with SharedPalette true), there is no
-			// embedded block to read either way. The reference decoder
-			// (Ikemen-GO) hands such a sprite a fresh, empty palette bank
-			// instead of failing — matches real corpus files whose sprite 0
-			// is marked shared but carries no real embedded data.
-			return Palette{}, nil
-		}
-		return Palette{}, fmt.Errorf("sff: v1 palette: sprite %d: declared length %d is smaller than the %d-byte palette block it must contain", i, e.Length, V1PaletteBlockSize)
+	_, offset, err := v1Block(table, r, src)
+	if err != nil {
+		return Palette{}, fmt.Errorf("sff: v1 palette: sprite %d: %w", i, err)
+	}
+	// A first sprite shorter than a palette block has it before its own bytes,
+	// in whatever the file holds there, as Ikemen GO reads it.
+	if offset < 0 {
+		return Palette{}, fmt.Errorf("sff: v1 palette: sprite %d: its palette block would start before the file", src)
 	}
 	block := make([]byte, V1PaletteBlockSize)
-	if _, err := r.ReadAt(block, e.Offset+int64(e.Length)-V1PaletteBlockSize); err != nil {
-		return Palette{}, fmt.Errorf("sff: v1 palette: reading sprite %d's embedded palette block: %w", i, err)
+	if err := readFullAt(r, block, offset); err != nil {
+		return Palette{}, fmt.Errorf("sff: v1 palette: reading sprite %d's embedded palette block: %w", src, err)
 	}
 	return DecodeV1Palette(block)
 }
@@ -324,38 +294,60 @@ func ResolveV2Palette(table *V2SpriteTable, r io.ReaderAt, index int, override *
 	return resolveV2Palette(table, r, index, nil)
 }
 
+// v2PaletteSource returns the bank whose own colours bank index uses, as
+// Ikemen GO's loadPalettes gives them: a bank whose key (group, number) an
+// earlier bank has gets the colours of that bank, a bank without colours the
+// colours of the bank it links to, and a link that is not an earlier bank
+// gives the first bank. -1 when no bank at the end of that walk has colours.
+func v2PaletteSource(table *V2SpriteTable, index int) int {
+	for {
+		bank := table.Palettes[index]
+		for j := 0; j < index; j++ {
+			if table.Palettes[j].Group == bank.Group && table.Palettes[j].Number == bank.Number {
+				index = j
+				bank = table.Palettes[j]
+				break
+			}
+		}
+		if bank.Length > 0 {
+			return index
+		}
+		switch {
+		case bank.LinkedIndex >= 0 && bank.LinkedIndex < index:
+			index = bank.LinkedIndex
+		case index > 0:
+			index = 0
+		default:
+			return -1
+		}
+	}
+}
+
 func resolveV2Palette(table *V2SpriteTable, r io.ReaderAt, index int, seen map[int]bool) (Palette, error) {
 	if index < 0 || index >= len(table.Palettes) {
 		return Palette{}, fmt.Errorf("sff: v2 palette: bank index %d out of range (have %d banks)", index, len(table.Palettes))
 	}
-	if seen == nil {
-		seen = make(map[int]bool, len(table.Palettes))
+	source := v2PaletteSource(table, index)
+	if source < 0 {
+		return Palette{}, fmt.Errorf("sff: v2 palette: bank %d has no colours and no earlier bank to take them from", index)
 	}
-	if seen[index] {
-		return Palette{}, fmt.Errorf("sff: v2 palette: linked bank chain cycles back to bank index %d", index)
+	e := table.Palettes[source]
+	if err := checkDataLength("v2 palette bank", e.Length); err != nil {
+		return Palette{}, err
 	}
-	seen[index] = true
-
-	e := table.Palettes[index]
-	if e.Length > 0 {
-		if err := checkDataLength("v2 palette bank", e.Length); err != nil {
-			return Palette{}, err
-		}
-		raw := make([]byte, e.Length)
-		if _, err := r.ReadAt(raw, e.Offset); err != nil {
-			return Palette{}, fmt.Errorf("sff: v2 palette: reading bank %d color data: %w", index, err)
-		}
-		p, err := DecodeV2Palette(raw)
-		if err != nil {
-			return Palette{}, err
-		}
-		if table.Header.forcesPaletteAlpha() {
-			forceV2000Alpha(&p)
-		}
-		return p, nil
+	raw := make([]byte, e.Length)
+	if _, err := r.ReadAt(raw, e.Offset); err != nil {
+		return Palette{}, fmt.Errorf("sff: v2 palette: reading bank %d color data: %w", source, err)
 	}
-
-	return resolveV2Palette(table, r, e.LinkedIndex, seen)
+	// Ikemen GO reads at most 256 whole colours (Sff.ReadPalette)
+	p, err := DecodeV2Palette(raw[:min(len(raw)/4*4, 4*256)])
+	if err != nil {
+		return Palette{}, err
+	}
+	if table.Header.forcesPaletteAlpha() {
+		forceV2000Alpha(&p)
+	}
+	return p, nil
 }
 
 // forceV2000Alpha applies the SFF v2.0.0.0 palette rule: index 0 fully

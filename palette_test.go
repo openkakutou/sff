@@ -231,11 +231,11 @@ func TestResolveV1Palette_MultipleSharedSprites_WalksBackToRealOwner(t *testing.
 	}
 }
 
-func TestResolveV1Palette_SharedSprite_GroupZeroImageZero_InheritsFirstSpriteEvenWhenACloserOwnerExists(t *testing.T) {
+func TestResolveV1Palette_SharedSprite_GroupZeroImageZero_TakesThePaletteOfTheSpriteBeforeIt(t *testing.T) {
 	table, data := buildV1TableAndData([]v1TestEntry{
 		{offset: 100, pixelLen: 20, group: 0, image: 0, sharedPalette: false}, // sprite 0: owns, block A
 		{offset: 1000, pixelLen: 5, group: 7, image: 7, sharedPalette: false}, // sprite 1: owns too, block A (closer, but must not win)
-		{offset: 2000, pixelLen: 5, group: 0, image: 0, sharedPalette: true},  // sprite 2: shares, is (0,0) -> must inherit sprite 0's, not sprite 1's
+		{offset: 2000, pixelLen: 5, group: 0, image: 0, sharedPalette: true},  // sprite 2: shares, is (0,0): Ikemen GO gives it the palette of the sprite before it like any other
 	})
 	// Give sprite 1 a palette distinguishable from sprite 0's.
 	e1 := table.Sprites[1]
@@ -245,9 +245,9 @@ func TestResolveV1Palette_SharedSprite_GroupZeroImageZero_InheritsFirstSpriteEve
 	if err != nil {
 		t.Fatalf("ResolveV1Palette: unexpected error: %v", err)
 	}
-	want, _ := DecodeV1Palette(buildV1PaletteBlock())
+	want, _ := DecodeV1Palette(buildV1PaletteBlockVariant())
 	if got != want {
-		t.Fatalf("got %v, want %v (sprite 0's palette, not the nearer sprite 1's)", got[0], want[0])
+		t.Fatalf("got %v, want %v (sprite 1's palette, the sprite before it)", got[0], want[0])
 	}
 }
 
@@ -282,30 +282,27 @@ func TestResolveV1Palette_DeclaredLengthTooShortForPaletteBlock_ReturnsError(t *
 	}
 }
 
-func TestResolveV1Palette_SpriteZero_MarkedSharedWithTooShortLength_ReturnsEmptyPaletteInsteadOfError(t *testing.T) {
+func TestResolveV1Palette_SpriteZero_MarkedSharedWithTooShortLength_ReadsThe768BytesBeforeItsEnd(t *testing.T) {
 	// Real-world case found by the corpus compatibility scan (backlog item
-	// 005): a file's very first sprite (index 0, nothing earlier to inherit
-	// from) can be marked SharedPalette (samepal) true while carrying too
-	// little data for even a partial embedded block. The reference decoder
-	// (Ikemen-GO) never treats this as an error: SharedPalette true means
-	// "give me an already-resolved palette, not decode one of my own" — with
-	// no earlier sprite to hand one over, it allocates a fresh, empty
-	// palette bank rather than reading (or failing to read) embedded data
-	// that was never meant to be there. This is unrelated to, and narrower
-	// than, TestResolveV1Palette_SpriteZero_DecodesItsOwnBlockEvenWhenMarkedShared
-	// below, whose Length is long enough to contain a real block — that
-	// case is untouched by this one.
+	// 005): a file's very first sprite can be marked SharedPalette true while
+	// carrying too little data for a block. Ikemen GO reads the palette of the
+	// first sprite from the 768 bytes that end where the sprite ends, whatever
+	// the flag says and whatever lies there in the file (decision 028).
 	table := &V1SpriteTable{Sprites: []V1SpriteEntry{
 		{Offset: 100, Length: 690, Group: 0, Image: 0, SharedPalette: true},
 	}}
 	data := make([]byte, 800)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
 
 	got, err := ResolveV1Palette(table, bytes.NewReader(data), 0, nil)
 	if err != nil {
 		t.Fatalf("ResolveV1Palette: unexpected error: %v", err)
 	}
-	if got != (Palette{}) {
-		t.Errorf("expected an empty (zero-value) Palette, got %v", got[0])
+	want, _ := DecodeV1Palette(data[22:790])
+	if got != want {
+		t.Errorf("got %v, want the bytes 22..790 of the file %v", got[0], want[0])
 	}
 }
 
@@ -1003,14 +1000,14 @@ func TestResolveV1Palette_ThreePlaneFixtureSprite_ReturnsTrailing768DeclaredByte
 	}
 }
 
-func TestResolveV1Palette_ThreePlaneSpriteShorterThanPaletteBlock_ReturnsPaletteBlockError(t *testing.T) {
+func TestResolveV1Palette_ThreePlaneSpriteShorterThanPaletteBlockAtTheStartOfTheFile_ReturnsError(t *testing.T) {
 	data := build3PlaneOwnerV1File(t, 200)
 	table, err := ParseV1(bytes.NewReader(data))
 	if err != nil {
 		t.Fatalf("ParseV1: %v", err)
 	}
 	_, err = ResolveV1Palette(table, bytes.NewReader(data), 0, nil)
-	if err == nil || !strings.Contains(err.Error(), "declared length 200 is smaller than the 768-byte palette block") {
+	if err == nil || !strings.Contains(err.Error(), "would start before the file") {
 		t.Fatalf("got error %v, want the palette-block-too-small error", err)
 	}
 }
@@ -1154,13 +1151,18 @@ func TestResolveV2Palette_Version2000_EntriesBeyondColorCountAreOpaqueBlack(t *t
 	}
 }
 
-func TestResolveV2Palette_Version2000BankLengthNotMultipleOf4_ReturnsError(t *testing.T) {
+// Ikemen GO counts the whole colours of a bank (size / 4) and ignores the rest.
+func TestResolveV2Palette_Version2000BankLengthNotMultipleOf4_IgnoresTheIncompleteColour(t *testing.T) {
 	colorData := []byte{10, 20, 30, 255, 40, 50}
 	table := &V2SpriteTable{Header: V2Header{Version: v2VersionForcedAlpha}, Palettes: []V2PaletteEntry{
 		{Group: 0, Number: 0, Offset: 0, Length: len(colorData)},
 	}}
 
-	if _, err := ResolveV2Palette(table, bytes.NewReader(colorData), 0, nil); err == nil {
-		t.Fatal("expected an error for a bank length that is not a multiple of 4, got nil")
+	got, err := ResolveV2Palette(table, bytes.NewReader(colorData), 0, nil)
+	if err != nil {
+		t.Fatalf("ResolveV2Palette: %v", err)
+	}
+	if got[0] != (color.RGBA{R: 10, G: 20, B: 30}) || got[1] != (color.RGBA{A: 255}) {
+		t.Errorf("got[0] = %v, got[1] = %v, want the whole colour and nothing after it", got[0], got[1])
 	}
 }

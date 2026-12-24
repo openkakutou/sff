@@ -74,22 +74,16 @@ func ResolveCharacterSpritePixels(r io.ReaderAt, group, image int, act *Palette)
 		return nil, 0, 0, fmt.Errorf("sprite not found: no sprite at group %d, image %d", group, image)
 	}
 	var override *Palette
-	if act != nil && v1PaletteOwner(table, i) == 0 {
+	if act != nil && table.RecolouredByPaletteFile(i) {
 		override = act
 	}
 	return resolveV1Sprite(table, r, i, override)
 }
 
 // v1PaletteOwner is the index of the sprite whose embedded palette sprite i
-// uses (ResolveV1Palette's chain).
+// uses, -1 when it has none.
 func v1PaletteOwner(table *V1SpriteTable, i int) int {
-	for {
-		src := v1PaletteSource(table, i)
-		if src == i {
-			return i
-		}
-		i = src
-	}
+	return v1PaletteSource(table, i)
 }
 
 func resolveSpritePixelsV1(r io.ReaderAt, group, image int, override *Palette) ([]color.RGBA, int, int, error) {
@@ -173,7 +167,12 @@ func resolveV2Sprite(table *V2SpriteTable, r io.ReaderAt, i int, override *Palet
 		return directColorPixelsToRGBA(img), img.Width, img.Height, nil
 	}
 
-	pal, err := ResolveV2Palette(table, r, own.PaletteIndex, override)
+	// a bank index out of range gives the first bank (PaletteList.Get in Ikemen GO)
+	bank := own.PaletteIndex
+	if bank < 0 || bank >= len(table.Palettes) {
+		bank = 0
+	}
+	pal, err := ResolveV2Palette(table, r, bank, override)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("sff: resolving sprite palette: %w", err)
 	}

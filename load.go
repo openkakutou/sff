@@ -2,7 +2,6 @@ package sff
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -110,10 +109,14 @@ func loadV1(r io.ReaderAt) ([]SpriteGroup, error) {
 	}
 	nextPaletteNumber := 0
 	for i, e := range table.Sprites {
-		if src := v1PaletteSource(table, i); src == i {
+		src := v1PaletteSource(table, i)
+		switch {
+		case src == i:
 			paletteNumbers[i] = nextPaletteNumber
 			nextPaletteNumber++
-		} else {
+		case src < 0:
+			paletteNumbers[i] = 0
+		default:
 			paletteNumbers[i] = paletteNumbers[src]
 		}
 
@@ -193,57 +196,6 @@ func resolveV1Pixels(table *V1SpriteTable, r io.ReaderAt, i int) (*PCXImage, err
 	return decodeV1Pixels(table, r, owner)
 }
 
-// v1PixelOwner returns the index of the sprite whose own PCX data sprite
-// index i in table resolves to, replicating the reference decoder's exact linking rule
-// (see .vibe/decisions/011-v1-sprite-linking-and-palette-inheritance-rules.md):
-// a sprite with no pixel data of its own (Length == 0) always inherits the
-// immediately preceding table entry's already-resolved image — its own
-// LinkedIndex field, despite being stored, is not consulted for this case.
-// A sprite that does carry its own pixel data (Length > 0) uses it as-is
-// unless its own LinkedIndex is a genuine backward reference (strictly less
-// than i, and not 0): a self- or forward-reference (LinkedIndex >= i) is
-// treated as "no link" and falls back to the sprite's own data, the same
-// as a LinkedIndex of exactly 0 always does (0 can never be a real link
-// target through this field — matching the reference decoder, an
-// unavoidable format quirk, not a bug in this package).
-//
-// When pixelOwners is non-nil, pixelOwners[j] >= 0 is the already-known
-// owner of sprite j, and the walk stops there instead of re-walking the
-// chain behind j (loadV1 uses this to stay linear).
-//
-// The walk is iterative and allocation-free: every step moves to a strictly
-// smaller index (i-1 for a zero-length sprite, or a LinkedIndex already
-// known to be < i), so it always terminates at an owner of pixel data, at
-// sprite 0, or at an error, and needs no visited set to guard against a
-// link cycle.
-func v1PixelOwner(table *V1SpriteTable, i int, pixelOwners []int) (int, error) {
-	for {
-		if pixelOwners != nil && pixelOwners[i] >= 0 {
-			return pixelOwners[i], nil
-		}
-		e := table.Sprites[i]
-		if e.Length == 0 {
-			if i == 0 {
-				return 0, fmt.Errorf("sprite 0 has no pixel data of its own and no earlier sprite to inherit from")
-			}
-			i--
-			continue
-		}
-
-		linked := e.LinkedIndex
-		if linked >= i {
-			linked = 0
-		}
-		if linked == 0 {
-			return i, nil
-		}
-		if linked < 0 {
-			return 0, fmt.Errorf("links to out-of-range sprite index %d", linked)
-		}
-		i = linked
-	}
-}
-
 // decodeV1Pixels reads and decodes the PCX data owned by sprite i, which must
 // be an owner returned by v1PixelOwner.
 func decodeV1Pixels(table *V1SpriteTable, r io.ReaderAt, i int) (*PCXImage, error) {
@@ -266,46 +218,6 @@ func decodeV1Pixels(table *V1SpriteTable, r io.ReaderAt, i int) (*PCXImage, erro
 func v1DeclaresNoRealImage(header []byte) bool {
 	w, h, ok := peekPCXDimensions(header)
 	return ok && int64(w)*int64(h) >= v1MaxPixelCount
-}
-
-// v1ImageData returns the length of the PCX data owned by sprite i, its
-// palette block left out, and the start of that data: its header, or all of
-// it when shorter. The rest is not read, only checked to be in the file.
-//
-// A sprite that owns its palette (SharedPalette == false) declares a Length
-// that includes its trailing palette block (see ResolveV1Palette). Exception: a
-// 3-plane PCX carries no palette block, its stream fills the whole declared
-// Length (.vibe/decisions/022-pcx-3-plane-sprites-decode-to-direct-rgb.md).
-func v1ImageData(table *V1SpriteTable, r io.ReaderAt, i int) (length int, header []byte, err error) {
-	e := table.Sprites[i]
-	if err := checkDataLength("v1 sprite", int(e.Length)); err != nil {
-		return 0, nil, err
-	}
-	length = int(e.Length)
-	err = readFullAt(r, make([]byte, 1), e.Offset+int64(length)-1)
-	// The Length of a SharedPalette sprite can overstate what is left in the
-	// file by exactly a palette block, seen on the last sprite of real files
-	// (.vibe/decisions/017-v1-last-shared-palette-sprite-trailing-block.md).
-	if errors.Is(err, io.EOF) && e.SharedPalette && length > V1PaletteBlockSize {
-		length -= V1PaletteBlockSize
-		err = readFullAt(r, make([]byte, 1), e.Offset+int64(length)-1)
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("reading pixel data: %w", err)
-	}
-
-	header = make([]byte, min(length, pcxHeaderSize))
-	if err := readFullAt(r, header, e.Offset); err != nil {
-		return 0, nil, fmt.Errorf("reading pixel data: %w", err)
-	}
-	if e.SharedPalette || isPCX3Plane(header) {
-		return length, header, nil
-	}
-	if length < V1PaletteBlockSize {
-		return 0, nil, fmt.Errorf("sprite %d: declared length %d is smaller than the %d-byte palette block it must contain", i, e.Length, V1PaletteBlockSize)
-	}
-	length -= V1PaletteBlockSize
-	return length, header[:min(length, len(header))], nil
 }
 
 // readFullAt fills p from offset off; a reader may report io.EOF with the

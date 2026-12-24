@@ -4,6 +4,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-24
+
+### Fixed
+- A v1 sheet is read as Ikemen GO reads it. A sprite without bytes shows the sprite its stored link names, pixels and palette, not the sprite before it; a sprite with bytes shows them, whatever its link says; a sprite that shares its palette takes the palette of the last sprite with bytes before it, sprite (0,0) included; the first sprite's palette is the last 768 bytes of its bytes (read from the file when they lie before it); any other sprite's palette follows the `0x0C` marker found backwards from its end, and its pixels stop there. On the 712 sheets of a real collection 74,029 of 686,156 sprites (10.8%, in 394 of 562 characters and 2 lifebars, no stage) change: 55,504 in pixels or palette, 18,524 in size. A v2 bank with the key of an earlier bank gets that bank's colours, a link to a later bank gives the first bank, and a sprite whose bank does not exist uses the first bank.
+- `EncodePCX` ends its stream with the `0x0C` marker and refuses a width over 65534; `SerializeV1` writes the marker before a palette block, keeps the link of a sprite without pixels (a link to a later sprite is written as a copy), and, as `SerializeV2`, refuses a group, image, size, axis, link or palette index that does not fit 16 bits and a file over 4 GiB, naming the sprite.
+- `RemoveV1Sprite` leaves every other sprite drawing what Ikemen GO draws: a sprite that changed gets its palette block, then a link to the sprite before it or a copy.
+
+### Added
+- `V1SpriteTable.PaletteOwner(i)` and `FirstSpriteWithBytes()`: which sprites share a palette, and which one a palette file recolours. `V1SpriteEntry.Next`.
+
+### Changed
+- A sprite without `PixelData` in `V1WriteSprite` is a zero-length sprite: a `Palette` on it is ignored (it used to make a sprite of 768 bytes that Ikemen GO reads as a broken image).
+
 ## [0.11.1] - 2026-12-23
 
 ### Changed
@@ -125,7 +138,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Palette colors can now be edited and saved back for both v1 and v2 sprite files, and exported as a standalone `.act` palette file compatible with other MUGEN/Ikemen GO tools. Editing a color with an out-of-range value (outside 0-255) is rejected with a descriptive error instead of being silently corrupted.
 - Web apps can now load and decode `.sff` sprite sheets directly in the browser, without a Go toolchain, via a WebAssembly build. Every tagged release automatically publishes the WebAssembly module alongside its matching browser glue file as downloadable assets.
 
-[Unreleased]: https://github.com/openkakutou/sff/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/openkakutou/sff/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/openkakutou/sff/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/openkakutou/sff/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/openkakutou/sff/compare/v0.10.5...v0.11.0
 [0.10.5]: https://github.com/openkakutou/sff/compare/v0.10.4...v0.10.5

@@ -10,6 +10,10 @@ import (
 // (the run-length byte's low 6 bits, 0x3F).
 const maxRunLength = 63
 
+// maxPCXWidth is the widest image whose bytes-per-line (the width, made even)
+// fits the 16 bits of the PCX header.
+const maxPCXWidth = 0xFFFE
+
 // EncodePCX encodes a pure pixel buffer into RLE-compressed, 8-bit indexed
 // PCX image data — the pixel encoding used by MUGEN/Ikemen GO .sff v1
 // sprites — so it can be written into a .sff v1 file (see SerializeV1). It
@@ -24,6 +28,9 @@ const maxRunLength = 63
 func EncodePCX(img *PCXImage) ([]byte, error) {
 	if img.BytesPerPixel == 3 {
 		return nil, errors.New("sff: pcx: 3-plane encode not supported")
+	}
+	if img.Width > maxPCXWidth || img.Height > 0xFFFF {
+		return nil, fmt.Errorf("sff: pcx: image %dx%d is larger than a PCX header can describe (%d wide, %d high at most)", img.Width, img.Height, maxPCXWidth, 0xFFFF)
 	}
 	if img.Width <= 0 || img.Height <= 0 {
 		return nil, fmt.Errorf("sff: pcx: invalid image dimensions %dx%d, both must be positive", img.Width, img.Height)
@@ -61,7 +68,11 @@ func EncodePCX(img *PCXImage) ([]byte, error) {
 		data = append(data, encodeRun(row)...)
 	}
 
-	return data, nil
+	// The 0x0C that begins the palette section of a 256-colour PCX. Ikemen GO
+	// finds a v1 sprite's palette block by looking for it backwards from the
+	// end of the sprite, so a stream written without it, followed by a block,
+	// is cut at the first 0x0C byte of its own pixels (index 12 gives one).
+	return append(data, 0x0C), nil
 }
 
 // encodeRun RLE-encodes a single scanline into PCX run units, splitting any

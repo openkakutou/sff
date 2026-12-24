@@ -2,6 +2,8 @@
 date: 2026-08-09
 status: accepted
 ---
+**Superseded in part by decision 028** (the v1 link rule, the (0,0) rule and the palette-inheritance chain: Ikemen GO follows the link a zero-length sprite stores, draws the bytes of a sprite that has some, and gives (0,0) the palette of the sprite before it).
+
 # v1 sprite pixel-linking and palette-inheritance rules replicate the reference decoder's exact behavior, not a literal reading of the format
 
 **Context:** v1's sprite table doesn't fully self-describe two things a consumer needs: which sprite a zero-length entry's pixel data actually comes from, and which palette a `SharedPalette == true` entry actually inherits. Both are governed by rules that are easy to get subtly wrong by reading the format spec loosely instead of verifying against real files and the reference decoder's actual behavior.

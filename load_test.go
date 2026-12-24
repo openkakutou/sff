@@ -228,8 +228,8 @@ func TestLoad_V1FirstSpriteHasNoPixelDataOfItsOwn_ReturnsDescriptiveError(t *tes
 	copy(buf.Bytes()[headerSize+4:headerSize+8], []byte{0, 0, 0, 0})
 
 	_, err := Load(bytes.NewReader(buf.Bytes()))
-	if err == nil || !strings.Contains(err.Error(), "no pixel data of its own") {
-		t.Fatalf("err = %v, want one containing \"no pixel data of its own\"", err)
+	if err == nil || !strings.Contains(err.Error(), "has no pixel data") {
+		t.Fatalf("err = %v, want one containing \"has no pixel data\"", err)
 	}
 }
 
@@ -455,7 +455,9 @@ func TestResolveV1Pixels_LongZeroLengthChain_ResolvesToFirstSpritesPixels(t *tes
 	assertPCXPixels(t, got, 3, 2, []byte{10, 11, 12, 13, 14, 15})
 }
 
-func TestResolveV1Pixels_BackwardLinkedIndex_ResolvesLinkTargetNotOwnData(t *testing.T) {
+// Ikemen GO draws the bytes of a sprite that has some, whatever its link says,
+// and the sprite a zero-length sprite's link names (decision 028).
+func TestResolveV1Pixels_SpriteWithBytesDrawsThemWhateverItsLinkSays(t *testing.T) {
 	a := mustEncodePCX(t, &PCXImage{Width: 1, Height: 2, Pixels: []byte{1, 2}})
 	b := mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{3, 4}})
 	c := mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{9}})
@@ -464,9 +466,10 @@ func TestResolveV1Pixels_BackwardLinkedIndex_ResolvesLinkTargetNotOwnData(t *tes
 	table := &V1SpriteTable{Sprites: []V1SpriteEntry{
 		{Offset: 0, Length: len(a), SharedPalette: true},
 		{Image: 1, Offset: offB, Length: len(b), SharedPalette: true},
-		{Image: 2, Offset: offC, Length: len(c), SharedPalette: true, LinkedIndex: 1}, // backward link: wins over own data
+		{Image: 2, Offset: offC, Length: len(c), SharedPalette: true, LinkedIndex: 1}, // backward link: ignored, own data
 		{Image: 3, Offset: offC, Length: len(c), SharedPalette: true, LinkedIndex: 3}, // self link: ignored, own data
-		{Image: 4, SharedPalette: true},                                               // zero-length: inherits sprite 3
+		{Image: 4, SharedPalette: true, LinkedIndex: 3},                               // zero-length: draws sprite 3
+		{Image: 5, SharedPalette: true, LinkedIndex: 0},                               // zero-length: draws sprite 0, not the one before it
 	}}
 	r := bytes.NewReader(data)
 
@@ -475,9 +478,10 @@ func TestResolveV1Pixels_BackwardLinkedIndex_ResolvesLinkTargetNotOwnData(t *tes
 		width, height int
 		want          []byte
 	}{
-		{2, 2, 1, []byte{3, 4}},
+		{2, 1, 1, []byte{9}},
 		{3, 1, 1, []byte{9}},
 		{4, 1, 1, []byte{9}},
+		{5, 1, 2, []byte{1, 2}},
 	} {
 		got, err := ResolveV1Pixels(table, r, tc.index)
 		if err != nil {
@@ -487,22 +491,20 @@ func TestResolveV1Pixels_BackwardLinkedIndex_ResolvesLinkTargetNotOwnData(t *tes
 	}
 }
 
-func TestResolveV1Pixels_MultiHopLinkThroughZeroLengthSprite_ResolvesFinalOwner(t *testing.T) {
+func TestResolveV1Pixels_MultiHopLinkThroughZeroLengthSprites_ResolvesFinalOwner(t *testing.T) {
 	a := mustEncodePCX(t, &PCXImage{Width: 1, Height: 2, Pixels: []byte{1, 2}})
 	b := mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{3, 4}})
-	c := mustEncodePCX(t, &PCXImage{Width: 1, Height: 1, Pixels: []byte{9}})
-	data := append(append(append([]byte{}, a...), b...), c...)
-	offB, offC := int64(len(a)), int64(len(a)+len(b))
+	data := append(append([]byte{}, a...), b...)
 	table := &V1SpriteTable{Sprites: []V1SpriteEntry{
 		{Offset: 0, Length: len(a), SharedPalette: true},
-		{Image: 1, Offset: offB, Length: len(b), SharedPalette: true},
-		{Image: 2, SharedPalette: true},                                               // zero-length: inherits sprite 1
-		{Image: 3, Offset: offC, Length: len(c), SharedPalette: true, LinkedIndex: 2}, // links to a zero-length sprite
-		{Image: 4, Offset: offC, Length: len(c), SharedPalette: true, LinkedIndex: 3}, // links to a sprite that links again
+		{Image: 1, Offset: int64(len(a)), Length: len(b), SharedPalette: true},
+		{Image: 2, SharedPalette: true, LinkedIndex: 1}, // zero-length: draws sprite 1
+		{Image: 3, SharedPalette: true, LinkedIndex: 2}, // links to a zero-length sprite
+		{Image: 4, SharedPalette: true, LinkedIndex: 3}, // links to a sprite that links again
 	}}
 	r := bytes.NewReader(data)
 
-	for _, index := range []int{3, 4} {
+	for _, index := range []int{2, 3, 4} {
 		got, err := ResolveV1Pixels(table, r, index)
 		if err != nil {
 			t.Fatalf("sprite %d: ResolveV1Pixels: %v", index, err)
@@ -566,7 +568,7 @@ func TestLoad_V1File_ZeroLengthSpriteNotMarkedShared_ReportsInheritedPaletteNumb
 	assertLoadedV1PaletteNumbers(t, data, sprites, []int{0, 0, 1})
 }
 
-func TestLoad_V1File_SharedGroupZeroImageZeroSpriteAboveIndexZero_ReportsIndexZerosPaletteNumber(t *testing.T) {
+func TestLoad_V1File_SharedGroupZeroImageZeroSpriteAboveIndexZero_ReportsThePaletteNumberOfTheSpriteBeforeIt(t *testing.T) {
 	sprites := []V1WriteSprite{
 		{
 			Group: 0, Image: 1, SharedPalette: false,
@@ -579,14 +581,15 @@ func TestLoad_V1File_SharedGroupZeroImageZeroSpriteAboveIndexZero_ReportsIndexZe
 			Palette:   v1TestPalette(),
 		},
 		{
-			// Shared (0, 0) entry: inherits table index 0's palette, not the
-			// immediately preceding sprite's (decision 011).
+			// Shared (0, 0) entry: Ikemen GO gives it the palette of the last
+			// sprite with bytes before it, as any other sprite that shares
+			// (decision 028; decision 011 said table index 0's).
 			Group: 0, Image: 0, SharedPalette: true,
 			PixelData: mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{5, 6}}),
 		},
 	}
 
-	assertLoadedV1PaletteNumbers(t, serializeV1ForTest(t, false, sprites), sprites, []int{0, 1, 0})
+	assertLoadedV1PaletteNumbers(t, serializeV1ForTest(t, false, sprites), sprites, []int{0, 1, 1})
 }
 
 func serializeV1ForTest(t *testing.T, sharedPalette bool, sprites []V1WriteSprite) []byte {
@@ -689,8 +692,8 @@ func TestLoad_V1BackwardLinkedSpriteFollowedByZeroLengthSprites_MatchesPerSprite
 	sprites := []V1WriteSprite{
 		{Group: 0, Image: 0, SharedPalette: false, PixelData: ownerPCX, Palette: v1TestPalette()},
 		{Group: 0, Image: 1, SharedPalette: true, PixelData: linkTargetPCX},
-		{Group: 0, Image: 2, SharedPalette: true, PixelData: linkingPCX, LinkedIndex: 1}, // backward link to sprite 1
-		{Group: 0, Image: 3, SharedPalette: true, LinkedIndex: 1},                        // zero-length: inherits 2 -> owner 1
+		{Group: 0, Image: 2, SharedPalette: true, PixelData: linkingPCX, LinkedIndex: 1}, // backward link to sprite 1, ignored: it has bytes
+		{Group: 0, Image: 3, SharedPalette: true, LinkedIndex: 1},                        // zero-length: draws sprite 1
 		{Group: 0, Image: 4, SharedPalette: true, LinkedIndex: 1},
 		{Group: 0, Image: 5, SharedPalette: true, PixelData: linkingPCX}, // own data again
 		{Group: 0, Image: 6, SharedPalette: true, LinkedIndex: 5},
@@ -711,7 +714,7 @@ func TestLoad_V1BackwardLinkedSpriteFollowedByZeroLengthSprites_MatchesPerSprite
 		}
 	}
 
-	wantDims := [][2]int{{1, 2}, {2, 1}, {2, 1}, {2, 1}, {2, 1}, {4, 1}, {4, 1}}
+	wantDims := [][2]int{{1, 2}, {2, 1}, {4, 1}, {2, 1}, {2, 1}, {4, 1}, {4, 1}}
 	got := groups[0].Sprites
 	if len(got) != len(wantDims) {
 		t.Fatalf("expected %d sprites, got %d", len(wantDims), len(got))
@@ -841,21 +844,6 @@ func TestLoad_V1NonSharedThreePlaneSpriteShorterThanPaletteBlockPlusHeader_Resol
 		if want := []byte{10, 30, 50, 20, 40, 60}; img.BytesPerPixel != 3 || !bytesEqual(img.Pixels, want) {
 			t.Errorf("Length %d: got bpp=%d Pixels=%v, want bpp=3 %v", declaredLen, img.BytesPerPixel, img.Pixels, want)
 		}
-	}
-}
-
-func TestLoad_V1NonSharedOnePlaneSpriteShorterThanPaletteBlock_ReturnsPaletteBlockError(t *testing.T) {
-	pcx := mustEncodePCX(t, &PCXImage{Width: 2, Height: 1, Pixels: []byte{1, 2}})
-	data := serializeV1ForTest(t, true, []V1WriteSprite{{Group: 0, Image: 0, SharedPalette: true, PixelData: pcx}})
-	table, err := ParseV1(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("ParseV1: %v", err)
-	}
-	data[table.Sprites[0].Offset-32+18] = 0 // SharedPalette=false, Length stays < 768
-
-	_, err = Load(bytes.NewReader(data))
-	if err == nil || !strings.Contains(err.Error(), "smaller than the 768-byte palette block") {
-		t.Fatalf("got error %v, want the palette-block-too-small error", err)
 	}
 }
 
